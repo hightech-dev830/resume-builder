@@ -41,8 +41,11 @@ function friendly(code, msg, status) {
     return 'Invalid username or password. (First time with Supabase? Create the user in Supabase → Authentication → Users → Add user, with "Auto Confirm User".)';
   }
   if (code === 'email_not_confirmed') return 'This Supabase user is not confirmed: confirm it in Supabase → Authentication → Users.';
+  if (code === 'PGRST204' && /method/.test(msg)) return 'Supabase table resumes has no method column yet: run supabase/migrations/005_resume_method.sql in the Supabase SQL Editor.';
+  if (status === 403 && /resumes/.test(msg)) return 'Supabase refused the resume row: run supabase/migrations/005_resume_method.sql in the Supabase SQL Editor.';
   if (code === 'PGRST205' || /could not find the table/i.test(msg)) return 'The extension tables are missing: run supabase/migrations/004_extension_v2.sql in the Supabase SQL Editor.';
   if (status === 401 && /api key|apikey/i.test(msg)) return 'The Supabase publishable key is not valid.';
+  if ((code === '42501' || /row-level security|permission denied/i.test(msg)) && /resumes/.test(msg)) return 'Supabase refused the resume row (row level security): run supabase/migrations/005_resume_method.sql in the Supabase SQL Editor.';
   if (code === '42501' || /row-level security/i.test(msg)) return 'Supabase refused the write (row level security): run supabase/migrations/004_extension_v2.sql again.';
   return 'Supabase: ' + msg;
 }
@@ -108,4 +111,20 @@ export async function setDoc(sb, token, uid, col, id, doc) {
 
 export async function deleteDoc(sb, token, uid, col, id) {
   await call(sb, `/rest/v1/${TABLES[col]}?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE', token, headers: { Prefer: 'return=minimal' } });
+}
+
+// ---------- resumes (the table the web app and the bots share) ----------
+
+// One row in public.resumes per application, method 'Extension2' (supabase/migrations/005_resume_method.sql
+// lets a signed-in user write only those rows). `id` = the row made by an earlier download, updated in
+// place; returns the row id.
+export async function saveResume(sb, token, row, id = null) {
+  const body = { ...row, method: 'Extension2', updated_at: new Date().toISOString() };
+  const rep = { Prefer: 'return=representation' };
+  if (id) {
+    const rows = await call(sb, `/rest/v1/resumes?id=eq.${encodeURIComponent(id)}&select=id`, { method: 'PATCH', token, body, headers: rep });
+    if (rows?.length) return rows[0].id;
+  }
+  const rows = await call(sb, '/rest/v1/resumes?select=id', { method: 'POST', token, body, headers: rep });
+  return rows?.[0]?.id ?? null;
 }

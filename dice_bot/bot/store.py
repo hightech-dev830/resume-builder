@@ -15,8 +15,9 @@ from datetime import datetime, timezone
 
 from .config import LEDGER_FILE
 
-# columns added by supabase/migrations/002_auto_bid.sql; without that migration they go into notes
-EXTRA_COLUMNS = ("source", "source_url", "apply_url", "bot_status", "bot_log", "answers", "applied_at")
+# columns added by supabase/migrations/002_auto_bid.sql; without that migration they go into notes.
+# 005_resume_method.sql renamed source to method: the program that made the resume.
+EXTRA_COLUMNS = ("method", "source_url", "apply_url", "bot_status", "bot_log", "answers", "applied_at")
 
 
 class Supabase:
@@ -75,9 +76,9 @@ class Supabase:
 
     def applied_today(self, sources=("dice", "dice-manual")) -> int | None:
         start = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
-        src = ",".join(sources)
+        src = ",".join(METHODS.get(s, s) for s in sources)
         try:
-            rows = self._req("GET", f"resumes?select=id&source=in.({src})&status=eq.applied&created_at=gte.{urllib.parse.quote(start)}")
+            rows = self._req("GET", f"resumes?select=id&method=in.({src})&status=eq.applied&created_at=gte.{urllib.parse.quote(start)}")
             return len(rows or [])
         except SupabaseError:
             return None
@@ -122,6 +123,10 @@ def ledger_applied_today() -> int:
     return sum(1 for r in ledger(5000) if r.get("status") == "applied" and datetime.fromtimestamp(r["t"]).date() == today)
 
 
+# the bot's own source names -> resumes.method
+METHODS = {"dice": "P_Auto_Dice", "dice-manual": "P_Manual_Dice"}
+
+
 def bid_row(*, job: dict, source: str, resume: dict | None = None, letter: str = "", folder: str = "",
             resume_path: str = "", cover_path: str = "", notes: str = "", log: list | None = None,
             engine: str = "", model: str = "", apply_url: str = "") -> dict:
@@ -132,6 +137,6 @@ def bid_row(*, job: dict, source: str, resume: dict | None = None, letter: str =
         "notes": notes, "template": "docx", "resume_json": resume, "cover_letter": letter or "",
         "resume_dir": folder, "pdf_path": resume_path, "cover_letter_path": cover_path,
         "status": "applied", "ai_provider": engine, "ai_model": model,
-        "source": source, "source_url": job.get("url", ""), "apply_url": apply_url,
+        "method": METHODS.get(source, source), "source_url": job.get("url", ""), "apply_url": apply_url,
         "bot_status": "applied", "bot_log": [{"t": now, "msg": m} for m in (log or [])][-60:], "applied_at": now,
     }

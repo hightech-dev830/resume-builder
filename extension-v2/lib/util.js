@@ -27,6 +27,9 @@ export function slug(s, max = 40) {
     .slice(0, max) || 'Untitled';
 }
 
+// "Kevin Burgess" -> "KevinBurgess": the name of the resume and cover letter files
+export const fileName = (name, fallback = 'Resume') => slug(name || fallback).replace(/_/g, '');
+
 export function bytesToB64(bytes) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let s = '';

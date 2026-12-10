@@ -717,7 +717,9 @@
       || /^https?:\/\/([^.]+)\.(?:wd\d+\.myworkdayjobs|bamboohr|breezy|recruitee|applytojob|jobs\.personio)/i.exec(location.href);
     const fromUrl = m ? m[1].replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '';
     const fromTitle = (/ at ([^|–-]+)/i.exec(document.title) || /[|–-]\s*([^|–-]+)$/.exec(document.title) || [])[1] || '';
-    out.company = out.company || clean(meta('og:site_name')) || fromUrl || clean(fromTitle) || location.hostname.replace(/^www\./, '');
+    // never the site's own name or address (paycomonline.net, Workday, iCIMS...): that is not the employer
+    const notVendor = (c) => c && !/\.[a-z]{2,6}$/i.test(c) && !/\b(paycom|workday|icims|taleo|ultipro|ukg|adp|paylocity|jobvite|greenhouse|lever|ashby|smartrecruiters|bamboohr|workable|breezy|recruitee|jazzhr|applytojob|indeed|linkedin|dice|ziprecruiter|glassdoor|careers?|jobs?)\b/i.test(c) ? c : '';
+    out.company = out.company || notVendor(clean(meta('og:site_name'))) || fromUrl || notVendor(clean(fromTitle));
     out.remote = out.remote || /\bremote\b/i.test(`${out.title} ${out.location} ${textOf(document.body).slice(0, 3000)}`);
     return out;
   }

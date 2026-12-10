@@ -32,8 +32,19 @@ async function markApplied(appId, tabId) {
   return saved;
 }
 
+// the fill that is running, so the side panel can stop it or take the chat's answer now
+let current = null;
+
 async function runFill(tabId) {
-  const res = await keepAlive(fillTab(tabId, { onLog: (text, level) => broadcast({ type: 'fill:log', text, level }) }));
+  current?.ctl.abort(); // a new fill replaces one still running
+  const run = { ctl: new AbortController(), grab: false };
+  current = run;
+  let res;
+  try {
+    res = await keepAlive(fillTab(tabId, { onLog: (text, level) => broadcast({ type: 'fill:log', text, level }), signal: run.ctl.signal, grab: () => run.grab }));
+  } finally {
+    if (current === run) current = null;
+  }
   if (res.app) {
     if (res.status === 'success') await markApplied(res.app.id, tabId);
     else await watch(tabId, res.app.id);
@@ -82,6 +93,14 @@ const handlers = {
     const tabId = msg.tabId || (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
     if (!tabId) throw new Error('No tab to fill.');
     return runFill(tabId);
+  },
+  'fill:stop': () => {
+    current?.ctl.abort();
+    return !!current;
+  },
+  'fill:grab': () => {
+    if (current) current.grab = true;
+    return !!current;
   },
   'job:read': async (msg) => {
     const tabId = msg.tabId || (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;

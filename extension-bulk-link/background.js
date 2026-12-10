@@ -741,7 +741,7 @@ async function applyFlow(J, g, { applyId, detail, s, source, sourceUrl, notes })
     docs.bid = await g(rpc('resumes:create', {
       company: detail.company, role: detail.title, job_link: job.job_link, apply_url: job.apply_url || job.job_link,
       location: detail.location || (detail.remote ? 'Remote (US)' : ''), salary: detail.salary || '', jd: job.jd,
-      status: 'draft', template: s.behavior.template, notes, source, source_url: sourceUrl, bot_status: 'applying'
+      status: 'draft', template: s.behavior.template, notes, method: 'ExtensionB', source_url: sourceUrl, bot_status: 'applying'
     }));
     J.bidId = docs.bid.id;
     syncJobs();

@@ -3,7 +3,7 @@
 Applies to remote jobs from your Jobright list, one after another. For each job, it:
 
 1. Opens the job on Jobright and reads the title, company, salary and description.
-2. Saves a bid in Supabase through the Resume Builder server (`source = jobright`).
+2. Saves a bid in Supabase through the Resume Builder server (`method = ExtensionB`).
 3. Clicks **Apply with autofill** and follows it to the company's application page, where it reads the full job description.
 4. Generates a tailored resume and cover letter with your prompts. The server saves them like the desktop app does: `G:/Document/Resume_bot/<date>/<id>_<Company>/` gets the resume PDF, the cover letter PDF, `resume.json`, `job.txt` and `cover_letter.txt`. Change the folder under **Jobs & behavior** in the settings. This needs the server running on your PC; on Vercel the files go to Supabase Storage.
 5. Fills the application page by page. The AI planner reads each page (fields, buttons, text) and decides what to type, pick, check and upload, and which button to press next. Cookie banners are accepted automatically. If a site asks for an account, it signs in or registers with your email and password.
@@ -15,7 +15,7 @@ If a step needs you (a captcha, an email verification code, or a question it can
 ## Setup
 
 1. **Server.** The extension uses the Resume Builder web app for AI, PDFs and Supabase. Run it locally (`npm run dev` in the repo root, which serves http://localhost:3000) or use your Vercel URL.
-2. **Database.** Run `supabase/migrations/002_auto_bid.sql` and `003_ai_usage.sql` once each in the Supabase SQL Editor. This adds `source`, `source_url`, `apply_url`, `bot_status`, `bot_log`, `answers` and `applied_at` to `resumes`. `003` adds the `ai_usage` table (tokens and US$ of every AI call). Until you run `002`, the bot keeps its status in the bid's notes, and the step log and answers are not saved.
+2. **Database.** Run `supabase/migrations/002_auto_bid.sql` and `003_ai_usage.sql` once each in the Supabase SQL Editor. This adds `source` (renamed `method` by `005_resume_method.sql`, run that too), `source_url`, `apply_url`, `bot_status`, `bot_log`, `answers` and `applied_at` to `resumes`. `003` adds the `ai_usage` table (tokens and US$ of every AI call). Until you run `002`, the bot keeps its status in the bid's notes, and the step log and answers are not saved.
 3. **Load the extension.** Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick this `extension` folder.
 4. **Settings** (right-click the icon, then **Options**):
    - **Connection:** enter the server URL and sign in with the web app login (`jkr` / `jkr`).

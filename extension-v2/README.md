@@ -24,7 +24,8 @@ No server is needed. Data stays in the browser, and you can sync profiles and ap
    - Next it checks the result. If the ATS score is below the target, or the consistency check finds real problems, it sends the list back to the same chat for one correction round. You can change the number of rounds in Settings.
    - Edit the text if you like, then **Analyze**, or press **Fix with AI** for another round.
    - Pick a template. The 15 templates are the same ones the desktop app uses. Then press **Preview** or download **PDF**, **Word** or **Both**.
-5. **Fill Application.** Open the application form and press the round ✦ button on the right edge of the page (or **Auto fill current tab** in the panel). It fills contact details, work authorization, EEO, "how did you hear" and similar questions from the profile and saved answers. Everything else goes to OpenAI. It also uploads the resume. Check the page, press Next, then press ✦ again for the next step.
+5. **Fill Application.** Open the application form and press the round ✦ button on the right edge of the page (or **Auto fill** in the panel). It fills **only empty fields**; anything already filled, by you or the site, stays as it is. Contact details, work authorization, EEO, "how did you hear" and similar questions come from the profile and saved answers. The job's own questions (screening questions, "why this company", experience questions) go to the AI chosen next to **Auto fill**, together with the resume JSON from step 4, so the answers match the resume you send. It also uploads the resume. Check the page, press Next, then press ✦ again for the next step.
+   - **AI for answers:** **DeepSeek**, **ChatGPT** or **Claude** use your signed-in chat tab. **OpenAI key** and **Claude key** use the API keys in Settings → AI. **Claude Code** uses your Claude login on this computer: run `node extension-v2/bridge/claude-code-bridge.js` and keep it open while you fill. It answers only this extension, on 127.0.0.1.
    - **Cover letter:** generate it on this step if the job asks for one. You can download it as PDF or Word. From then on, the fill types it into cover-letter boxes and uploads it to cover-letter file fields.
    - **Applied:** reaching a thank-you page marks the application **applied** by itself. You can also press **Mark as applied**.
 
@@ -42,6 +43,7 @@ No server is needed. Data stays in the browser, and you can sync profiles and ap
 It uses the same Supabase project as the web app, with its own tables (the web app's `resumes` table is not touched).
 
 1. Supabase → **SQL Editor** → run [supabase/migrations/004_extension_v2.sql](../supabase/migrations/004_extension_v2.sql). It creates `bid_profiles` and `bid_applications` with row level security, so each user sees only their own rows.
+   Then run [supabase/migrations/005_resume_method.sql](../supabase/migrations/005_resume_method.sql): every **PDF / Word / Both** download of a resume also saves a row in `resumes` (the table the bots use) with `method = Extension2`, updated in place by later downloads of the same application.
 2. Supabase → **Authentication → Users → Add user → Create new user**: e-mail `jkrjkr@autobid.app`, password `jkrjkr`, and tick **Auto Confirm User**. The username you type in the extension, `jkrjkr`, becomes that e-mail.
 3. On the extension's sign-in screen, open *Supabase sync*, tick **Sync profiles and applications with Supabase**, and sign in. The project URL and publishable key are already filled in.
 

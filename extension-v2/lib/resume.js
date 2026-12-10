@@ -110,6 +110,37 @@ ${JSON_SHAPE}
 \`\`\``;
 }
 
+// Resume_2C: the user's own prompt from Settings instead of the built-in rules. Placeholders:
+// {{profile}} {{job}} {{jd}} {{company}} {{title}} {{location}} {{output}}. Whatever is not placed is added
+// at the end: the profile and job are facts the model needs, and the JSON shape is what the extension can read.
+export function customPrompt({ template, profile, job }) {
+  const jobBlock = `Company: ${job.company || ''}
+Title: ${job.title || ''}
+Location: ${job.location || ''} ${job.workMode ? `(${job.workMode})` : ''}
+${job.salary ? `Salary: ${job.salary}\n` : ''}
+JOB DESCRIPTION:
+${String(job.jd || '').slice(0, 14000)}`;
+  const output = `Reply with ONLY one JSON object in a \`\`\`json code block, no other text, in this shape ("work" has one entry per job of the profile, same order, "index" = the job's index):
+\`\`\`json
+${JSON_SHAPE}
+\`\`\``;
+  const values = {
+    profile: profileBlock(profile), job: jobBlock, jd: String(job.jd || '').slice(0, 14000),
+    company: job.company || '', title: job.title || '', location: job.location || '', output
+  };
+  const used = new Set();
+  let text = String(template || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => {
+    const key = k.toLowerCase();
+    if (!(key in values)) return m;
+    used.add(key);
+    return values[key];
+  });
+  if (!used.has('profile')) text += `\n\n=== CANDIDATE PROFILE ===\n${values.profile}`;
+  if (!used.has('job') && !used.has('jd')) text += `\n\n=== JOB ===\n${jobBlock}`;
+  if (!used.has('output')) text += `\n\n=== OUTPUT ===\n${output}`;
+  return text.trim();
+}
+
 export function fixPrompt(issueText) {
   return `Check found these problems in your resume:
 
@@ -210,7 +241,9 @@ export function fromText(text, base) {
     }
     if (sec === 'head') {
       if (line.startsWith('#')) continue;
-      if (line && headLine++ === 0) r.basics.label = line;
+      // the headline is the first line under the name; the contact line is never the headline
+      const isContact = line === contactLine(base.basics || {}) || (base.basics?.email && line.includes(base.basics.email));
+      if (line && !isContact && headLine++ === 0) r.basics.label = line;
       continue;
     }
     if (sec === 'summary') summary.push(raw);
@@ -245,6 +278,117 @@ export function fromText(text, base) {
   });
   r.work = work;
   return r;
+}
+
+// ---------- Resume_3J: a complete resume given as JSON ----------
+// Accepts the "name / subtitle / technicalskills / experience / education" format, or a JSON Resume
+// (basics + work). Everything printed comes from the JSON; the profile only fills a missing name,
+// email, phone, location or languages.
+
+const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+
+// "Jun 2023" -> "2023-06", "2011" -> "2011", "Present" -> "", anything else stays as written
+function isoDate(s) {
+  const t = String(s || '').trim();
+  if (!t || /^(present|current|now|today)$/i.test(t)) return '';
+  let m = /^(\d{4})(?:-(\d{1,2}))?$/.exec(t);
+  if (m) return m[2] ? `${m[1]}-${m[2].padStart(2, '0')}` : m[1];
+  m = /^([a-z]{3,9})\.?\s+(\d{4})$/i.exec(t);
+  const mo = m && (MON[m[1].slice(0, 4).toLowerCase()] || MON[m[1].slice(0, 3).toLowerCase()]);
+  if (mo) return `${m[2]}-${String(mo).padStart(2, '0')}`;
+  m = /^(\d{1,2})\/(\d{4})$/.exec(t);
+  if (m) return `${m[2]}-${m[1].padStart(2, '0')}`;
+  return t;
+}
+
+function dateSpan(dates) {
+  const parts = String(dates || '').split(/\s+(?:-|–|—|to)\s+|\s*[–—]\s*|(?<=\d)\s*-\s*(?=[a-z\d])/i).map((x) => x.trim()).filter(Boolean);
+  return { startDate: isoDate(parts[0]), endDate: parts.length > 1 ? isoDate(parts[1]) : '' };
+}
+
+const splitList = (v) => (Array.isArray(v) ? v.map(String) : String(v || '').split(/,(?![^()]*\))/)).map((s) => s.trim()).filter(Boolean);
+
+function skillsFrom(v) {
+  if (!v) return [];
+  if (Array.isArray(v)) {
+    return v.map((s) => (typeof s === 'string' ? { name: 'Skills', keywords: splitList(s) } : { name: s.name || s.category || 'Skills', keywords: splitList(s.keywords || s.skills || s.items || s.value) }))
+      .filter((s) => s.keywords.length);
+  }
+  return Object.entries(v).map(([name, list]) => ({ name, keywords: splitList(list) })).filter((s) => s.keywords.length);
+}
+
+function locationFrom(v) {
+  if (v && typeof v === 'object') return { city: v.city || '', region: v.region || v.state || '', countryCode: v.countryCode || 'US' };
+  const [city = '', ...rest] = String(v || '').split(',').map((s) => s.trim());
+  return { city, region: rest.join(', '), countryCode: 'US' };
+}
+
+/** true when the JSON is a whole resume (its own jobs), not just the AI's tailoring of the profile */
+export function isFullResumeJson(o) {
+  if (!o || typeof o !== 'object') return false;
+  if (Array.isArray(o.experience)) return true;
+  if (o.basics && Array.isArray(o.work)) return true;
+  return Array.isArray(o.work) && o.work.some((w) => w && (w.company || w.name) && !Number.isInteger(w.index));
+}
+
+export function resumeFromJson(o, profileResume = {}) {
+  const pb = profileResume.basics || {};
+  const b = o.basics || {};
+  const jobs = o.experience || o.work || [];
+  const r = {
+    basics: {
+      name: b.name || o.name || pb.name || '',
+      label: b.label || o.subtitle || o.label || o.headline || o.title || '',
+      email: b.email || o.email || pb.email || '',
+      phone: b.phone || o.phone || pb.phone || '',
+      location: b.location || o.location ? locationFrom(b.location || o.location) : pb.location || {},
+      profiles: b.profiles || [o.linkedin && { network: 'LinkedIn', url: o.linkedin }, o.github && { network: 'GitHub', url: o.github }, o.website && { network: 'Website', url: o.website }].filter(Boolean),
+      summary: b.summary || o.summary || '',
+      highlights: b.highlights || o.highlights || []
+    },
+    work: jobs.map((w) => {
+      const span = w.dates ? dateSpan(w.dates) : { startDate: isoDate(w.startDate), endDate: isoDate(w.endDate) };
+      return {
+        name: w.company || w.name || '',
+        position: w.title || w.position || '',
+        location: w.location || '',
+        ...span,
+        description: w.description || w.summary || '',
+        highlights: [].concat(w.bullets || w.highlights || []).map(String)
+      };
+    }),
+    skills: skillsFrom(o.skills || o.technicalskills || o.technical_skills),
+    education: (o.education || []).map((e) => {
+      const span = e.dates ? dateSpan(e.dates) : { startDate: isoDate(e.startDate), endDate: isoDate(e.endDate) };
+      return { studyType: e.studyType || e.degree || '', area: e.area || e.field || '', institution: e.institution || e.school || '', location: e.location || '', ...span };
+    }),
+    languages: o.languages || profileResume.languages || []
+  };
+  return r;
+}
+
+// after "Fix with AI" on the JSON board: put the corrected wording back into the pasted JSON, in its own format
+export function patchResumeJson(o, t) {
+  const out = JSON.parse(JSON.stringify(o));
+  const jobs = out.experience || out.work || [];
+  if (out.basics) {
+    if (t.label) out.basics.label = t.label;
+    if (t.summary) out.basics.summary = t.summary;
+  } else {
+    if (t.label) out[out.subtitle !== undefined || !out.label ? 'subtitle' : 'label'] = t.label;
+    if (t.summary) out.summary = t.summary;
+  }
+  if (Array.isArray(t.skills) && t.skills.length) {
+    const key = out.technicalskills ? 'technicalskills' : out.technical_skills ? 'technical_skills' : 'skills';
+    out[key] = Array.isArray(out[key]) ? t.skills : Object.fromEntries(t.skills.map((s) => [s.name, [].concat(s.keywords || []).join(', ')]));
+  }
+  (t.work || []).forEach((w, i) => {
+    const j = jobs[Number.isInteger(w.index) ? w.index : i];
+    if (!j) return;
+    if (w.position) j[j.title !== undefined ? 'title' : 'position'] = w.position;
+    if (Array.isArray(w.highlights) && w.highlights.length) j[j.bullets !== undefined ? 'bullets' : 'highlights'] = w.highlights.map(String);
+  });
+  return out;
 }
 
 // ---------- cover letter ----------

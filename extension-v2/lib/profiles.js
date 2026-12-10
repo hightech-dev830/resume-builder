@@ -17,8 +17,8 @@ export const PERSONAL_FIELDS = [
   ]],
   ['Links', [['linkedin', 'LinkedIn'], ['github', 'GitHub'], ['website', 'Website / portfolio']]],
   ['Background', [
+    // highest degree, field of study, school and graduation year come from the Education list (see syncBasics)
     ['current_title', 'Current title'], ['current_company', 'Current company'], ['years_experience', 'Years of experience'],
-    ['highest_degree', 'Highest degree'], ['degree_field', 'Field of study'], ['school', 'School'], ['graduation_year', 'Graduation year'],
     ['licenses_certifications', 'Licenses / certifications']
   ]],
   ['Work eligibility', [
@@ -63,6 +63,21 @@ export function emptyProfile() {
   };
 }
 
+const DEGREE_LEVELS = [['Doctorate', /ph\.?\s?d|doctor/i], ['Master', /master|mba|\bm\.?s\.?c?\b|\bm\.?a\.?\b|\bm\.?eng/i], ['Bachelor', /bachelor|\bb\.?s\.?c?\b|\bb\.?a\.?\b|\bb\.?eng/i], ['Associate', /associate/i]];
+
+export function degreeLevel(studyType) {
+  return (DEGREE_LEVELS.find(([, re]) => re.test(studyType || '')) || [''])[0];
+}
+
+// the highest degree; the most recent one when two are at the same level
+export function highestEducation(list) {
+  const rank = (e) => {
+    const i = DEGREE_LEVELS.findIndex(([, re]) => re.test(e.studyType || ''));
+    return i < 0 ? DEGREE_LEVELS.length : i;
+  };
+  return [...(list || [])].sort((a, b) => rank(a) - rank(b) || String(b.endDate || '').localeCompare(String(a.endDate || '')))[0] || null;
+}
+
 // Keeps the resume header and the form answers in step (name, email, phone, city, links).
 export function syncBasics(p) {
   const pe = p.personal || {};
@@ -75,6 +90,18 @@ export function syncBasics(p) {
   b.location.region = b.location.region || pe.state || '';
   if (!(b.profiles || []).length && pe.linkedin) b.profiles = [{ network: 'LinkedIn', url: pe.linkedin }];
   if (!pe.full_name && b.name) pe.full_name = b.name;
+  // drop empty school rows; the form answers about education (highest degree, field, school, graduation
+  // year, all schools) are taken from the Education list, which is the only place they are entered
+  p.resume.education = (p.resume.education || []).filter((e) => e && (e.institution || e.studyType || e.area));
+  const top = highestEducation(p.resume.education);
+  if (top) {
+    pe.highest_degree = degreeLevel(top.studyType) || top.studyType || '';
+    pe.degree_name = top.studyType || '';
+    pe.degree_field = top.area || (/business administration|mba/i.test(top.studyType || '') ? 'Business Administration' : '');
+    pe.school = top.institution || '';
+    pe.graduation_year = (/^\d{4}/.exec(top.endDate || '') || [''])[0];
+    pe.education_history = p.resume.education.map((e) => `${[e.studyType, e.area].filter(Boolean).join(', ')}, ${e.institution}${e.startDate || e.endDate ? ` (${[e.startDate, e.endDate].filter(Boolean).join(' to ')})` : ''}`).join('; ');
+  }
   if (!pe.current_company && p.resume.work?.[0]) pe.current_company = p.resume.work[0].endDate ? '' : p.resume.work[0].name;
   return p;
 }

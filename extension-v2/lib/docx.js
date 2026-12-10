@@ -1,6 +1,7 @@
 // Word (.docx) export with real paragraphs, bullets and tab-aligned dates (not embedded HTML),
 // so ATS parsers read it as text. Font, size and accent colour follow the chosen template.
 // The .docx is a ZIP; it is written here without compression (store) to avoid a dependency.
+import { withoutLinkedIn } from './render.js';
 
 // ---------- ZIP (store) ----------
 
@@ -201,11 +202,13 @@ function docxFiles(bodyXml, st, title) {
 
 export function resumeDocx(resume, style) {
   const st = { font: 'Calibri', size: 10.5, color: '1F3864', ...(style || {}) };
+  resume = withoutLinkedIn(resume);
   return zip(docxFiles(resumeBody(resume, st), st, `${resume.basics?.name || 'Resume'} - Resume`));
 }
 
 export function coverDocx(resume, letter, job, style) {
   const st = { font: 'Calibri', size: 11, color: '1F3864', ...(style || {}) };
+  resume = withoutLinkedIn(resume);
   return zip(docxFiles(coverBody(resume, letter, job, st), st, `${resume.basics?.name || 'Cover letter'} - Cover Letter`));
 }
 

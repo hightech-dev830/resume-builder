@@ -12,7 +12,8 @@
     "downloads",
     "debugger",
     "notifications",
-    "alarms"
+    "alarms",
+    "clipboardRead"
   ],
   "host_permissions": [
     "https://*/*",

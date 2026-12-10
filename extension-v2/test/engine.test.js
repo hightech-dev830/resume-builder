@@ -10,6 +10,7 @@ import { buildPrompt, parseJson, mergeTailored, toText, fromText } from '../lib/
 import { resumeDocx, zip } from '../lib/docx.js';
 import { importProfile, totalYears } from '../lib/profiles.js';
 import { renderResumeHtml, listTemplates } from '../lib/templates.js';
+import { isFilled } from '../lib/fill.js';
 import { categoryOf, platformOf, seniorityOf } from '../lib/jobs.js';
 
 const sample = importProfile(readFileSync(new URL('../profiles/sample-profile.json', import.meta.url), 'utf8'));
@@ -177,4 +178,13 @@ test('profile import accepts a bare JSON Resume', () => {
   assert.equal(p.personal.first_name, 'Sam');
   assert.equal(p.personal.last_name, 'Lee');
   assert.equal(p.name, 'Sam Lee');
+});
+
+test('autofill only treats truly empty fields as empty', () => {
+  for (const v of ['', 'Select...', 'Select…', 'Please select', 'Select an option', '--']) assert.equal(isFilled({ kind: 'combobox', value: v }), false, v);
+  for (const v of ['Yes', 'Choose not to disclose', 'Bachelor']) assert.equal(isFilled({ kind: 'select', value: v }), true, v);
+  assert.equal(isFilled({ kind: 'text', value: 'First name', placeholder: 'First name' }), false);
+  assert.equal(isFilled({ kind: 'textarea', value: 'No.' }), true);
+  assert.equal(isFilled({ kind: 'checkbox', checked: false }), false);
+  assert.equal(isFilled({ kind: 'checkbox', checked: true }), true);
 });

@@ -2,16 +2,19 @@
 // applications, profiles and settings. Plain DOM, no framework; every view is re-rendered from state `S`.
 import * as store from './lib/store.js';
 import * as jobsLib from './lib/jobs.js';
-import { listTemplates, renderResumeHtml, renderCoverLetterHtml } from './lib/templates.js';
-import { buildPrompt, fixPrompt, parseJson, mergeTailored, toText, fromText, coverPrompt, cleanLetter, TAILOR_SCHEMA } from './lib/resume.js';
+import { listTemplates } from './lib/templates.js';
+import { renderResumeHtml, renderCoverLetterHtml } from './lib/render.js';
+import { buildPrompt, customPrompt, fixPrompt, parseJson, mergeTailored, toText, fromText, isFullResumeJson, resumeFromJson, patchResumeJson, coverPrompt, cleanLetter, TAILOR_SCHEMA } from './lib/resume.js';
 import { atsScore, profileTechSet, quickMatch } from './lib/ats.js';
 import { validate, issuesForModel } from './lib/validate.js';
 import { askChat, CHAT_SITES } from './lib/chat.js';
+import { FILL_ENGINES } from './lib/fill.js';
+import { CLAUDE_MODELS } from './lib/anthropic.js';
 import { openaiChat } from './lib/openai.js';
 import { htmlToPdf } from './lib/pdf.js';
 import { resumeDocx, coverDocx, styleFromHtml, DOCX_TYPE } from './lib/docx.js';
 import { emptyProfile, importProfile, PERSONAL_FIELDS, STACK_MODES, syncBasics, totalYears } from './lib/profiles.js';
-import { esc, timeAgo, localDay, slug, b64ToBytes, bytesToB64, hostOf } from './lib/util.js';
+import { esc, timeAgo, localDay, slug, fileName, b64ToBytes, bytesToB64, hostOf } from './lib/util.js';
 import { configured as sbConfigured } from './lib/supabase.js';
 
 const $app = document.getElementById('app');
@@ -44,7 +47,7 @@ const S = {
   session: null, settings: null, profiles: [], apps: [], active: { profileId: '', appId: '' },
   view: 'home', menu: false, toast: null,
   jobs: { cache: null, marks: null, page: 1, q: '', field: 'all', showFilters: false, f: { ...DEFAULT_FILTERS }, busy: false, progress: '' },
-  wiz: { step: 1, app: null, text: '', ats: null, val: null, busy: '', status: '', statusKind: '', engine: '', abort: null, log: [], coverBusy: false, coverStatus: '', fillBusy: false, files: [] },
+  wiz: { step: 1, mode: 'ai', json: '', app: null, text: '', ats: null, val: null, busy: '', status: '', statusKind: '', engine: '', abort: null, log: [], coverBusy: false, coverStatus: '', fillBusy: false, files: [] },
   prof: { editId: null, tab: 'personal', draft: null },
   apps_f: { q: '', status: '', profile: '' }
 };
@@ -106,15 +109,38 @@ function go(view, extra = {}) {
 
 // ---------- downloads (resume files live on this PC) ----------
 
+// the hiring company, the same one for the folder and every file name: the company field of step 1,
+// unless it is only a job site's address (paycomonline.net), then the company named in the resume JSON
+const looksLikeSite = (c) => !String(c || '').trim() || /\.[a-z]{2,6}$/i.test(String(c).trim());
+function companyOf(app) {
+  if (!looksLikeSite(app.company)) return String(app.company).trim();
+  let o = null;
+  try { o = parseJson(S.wiz.json || ''); } catch {}
+  const fromJson = o && [o.company, o.company_name, o.target_company, o.hiring_company, o.employer, o.job?.company, o.job?.company_name].find((c) => typeof c === 'string' && !looksLikeSite(c));
+  return (fromJson || app.company || 'Company').trim();
+}
+
+// Downloads/AutoBid/<profile>/<date>_<company>
 function appFolder(app, p) {
   const folder = (S.settings.downloads.folder || 'AutoBid').replace(/[\\/:*?"<>|]+/g, '_');
-  return `${folder}/${slug(p?.name || app.profileName || 'Profile')}/${localDay(app.createdAt || Date.now())}_${slug(app.company, 30)}_${slug(app.title, 30)}`;
+  return `${folder}/${slug(p?.name || app.profileName || 'Profile')}/${localDay(app.createdAt || Date.now())}_${slug(companyOf(app), 50)}`;
 }
+
+// where each download landed on disk (Chrome knows the full path once the download has started)
+const savedPaths = new Map();
 
 async function download(bytes, mime, filename) {
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
   try {
-    await chrome.downloads.download({ url, filename, conflictAction: 'overwrite', saveAs: false });
+    const id = await chrome.downloads.download({ url, filename, conflictAction: 'overwrite', saveAs: false });
+    for (let i = 0; i < 20; i++) {
+      const [item] = await chrome.downloads.search({ id }).catch(() => []);
+      if (item?.filename) {
+        savedPaths.set(filename, item.filename);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
@@ -336,7 +362,7 @@ function newDraft(extra = {}) {
 
 async function openWizard(app, step = 1) {
   const resume = app.id ? await store.getResume(app.id) : null;
-  S.wiz = { ...S.wiz, step, app, text: resume?.text || '', ats: null, val: null, busy: '', status: '', statusKind: '', log: [], coverStatus: '', engine: S.wiz.engine || S.settings.ai.resumeEngine };
+  S.wiz = { ...S.wiz, step, mode: resume?.base ? 'json' : 'ai', base: resume?.base || null, json: app.resumeJson || '', app, text: resume?.text || '', ats: null, val: null, busy: '', status: '', statusKind: '', log: [], coverStatus: '', engine: S.wiz.engine || S.settings.ai.resumeEngine };
   if (app.profileId && app.profileId !== S.active.profileId && S.profiles.some((p) => p.id === app.profileId)) S.active = await store.setActive({ profileId: app.profileId });
   if (app.id) S.active = await store.setActive({ appId: app.id });
   if (S.wiz.text) analyzeText(false);
@@ -367,7 +393,9 @@ function stepJob(a) {
     <input class="in" type="number" data-a="salaryMax" placeholder="Max" value="${esc(a.salaryMax || '')}"><select class="in" data-a="currency">${['USD', 'EUR', 'GBP', 'CAD'].map((v) => opt(v, v, a.currency)).join('')}</select></div>
   <label class="f">Notes (optional)</label><input class="in" data-a="notes" value="${esc(a.notes || '')}" placeholder="Referral, recruiter, anything to remember">
   <div class="status ${S.wiz.statusKind}">${esc(S.wiz.status)}</div>
-  <div class="footer-act"><button class="btn" data-act="toResume">Next: Build Resume ${I.chev}</button></div>`;
+  <div class="footer-act"><button class="btn" data-act="toResume" data-mode="ai" title="Generate with AI using the built-in resume prompt">Resume_1O</button>
+    <button class="btn" data-act="toResume" data-mode="custom" title="Generate with AI using your custom resume prompt (Settings)">Resume_2C</button>
+    <button class="btn blue" data-act="toResume" data-mode="json" title="Make the resume from pasted JSON">Resume_3J</button></div>`;
 }
 
 function scoreBox(label, v, good, mid, invert = false) {
@@ -377,15 +405,26 @@ function scoreBox(label, v, good, mid, invert = false) {
 
 function stepResume(a) {
   const W = S.wiz;
+  if (W.mode === 'json') return stepResumeJson(a);
   const busy = W.busy === 'gen';
-  const target = S.settings.ai.atsTarget;
   const p = profile();
-  return `<div class="card"><h3>Resume content<span class="sp"></span><span class="seg">${Object.entries(ENGINES).map(([k, v]) => `<button data-act="engine" data-e="${k}" class="${W.engine === k ? 'on' : ''}">${esc(v.replace(' chat', '').replace(' API', ' API'))}</button>`).join('')}</span></h3>
-    ${busy ? `<button class="btn block" data-act="stopGen"><span class="spin"></span> Generating… (stop)</button>` : `<button class="btn block" data-act="generate"${p ? '' : ' disabled'}>${I.spark} Generate with AI</button>`}
+  const custom = W.mode === 'custom';
+  return `<div class="card"><h3>${custom ? 'Resume content (custom prompt)' : 'Resume content'}<span class="sp"></span><span class="seg">${Object.entries(ENGINES).map(([k, v]) => `<button data-act="engine" data-e="${k}" class="${W.engine === k ? 'on' : ''}">${esc(v.replace(' chat', '').replace(' API', ' API'))}</button>`).join('')}</span></h3>
+    ${busy ? `<div class="row"><button class="btn grow" data-act="stopGen"><span class="spin"></span> Generating… (stop)</button>${W.engine !== 'openai' ? '<button class="btn ghost" data-act="grabAnswer" title="The chat has finished but Auto Bid is still waiting: take the answer from the chat tab now">Use answer now</button>' : ''}</div>` : `<button class="btn block" data-act="generate"${p ? '' : ' disabled'}>${I.spark} ${custom ? 'Generate with custom prompt' : 'Generate with AI'}</button>`}
+    ${custom && !S.settings.ai.customResumePrompt?.trim() ? '<div class="status err">No custom resume prompt yet: add one in Settings (AI card).</div>' : ''}
     <div class="status ${W.statusKind}">${esc(W.status)}</div>
     <textarea class="in mono" id="resumeText" rows="16" placeholder="The tailored resume appears here. You can edit it before downloading: keep the ### job lines and the == SECTION == headings.">${esc(W.text)}</textarea>
     <div class="dim">Employers, dates, contact details and education always come from the profile; edits to those lines are ignored.</div></div>
-  <div class="card"><h3>Resume analysis<span class="sp"></span><button class="btn xs ghost" data-act="analyze"${W.text ? '' : ' disabled'}>Analyze</button>
+  ${resumeCards(a)}
+  <div class="footer-act"><button class="btn ghost" style="flex:0 0 auto" data-act="step" data-n="1">Back</button><button class="btn" data-act="toFill"${W.text ? '' : ' disabled'}>Next: Fill Application ${I.chev}</button></div>`;
+}
+
+// the analysis and export cards, shared by the AI and the JSON board
+function resumeCards(a) {
+  const W = S.wiz;
+  const busy = W.busy === 'gen';
+  const target = S.settings.ai.atsTarget;
+  return `  <div class="card"><h3>Resume analysis<span class="sp"></span><button class="btn xs ghost" data-act="analyze"${W.text ? '' : ' disabled'}>Analyze</button>
     <button class="btn xs" data-act="fixAI"${W.text && !busy ? '' : ' disabled'}>Fix with AI</button></h3>
     ${W.ats ? `<div class="scores">${scoreBox('ATS match (target ' + target + '%)', W.ats.score, target, 80)}${scoreBox('Consistency risk (target 0%)', W.val.risk, 0, 15, true)}</div>
       <div class="bars">${Object.entries({ Keywords: W.ats.parts.keywords, 'Job title': W.ats.parts.title, 'JD phrases': W.ats.parts.phrases, Years: W.ats.parts.years }).map(([k, v]) => `<span>${k}</span><i><b style="width:${v}%"></b></i><span>${v}%</span>`).join('')}</div>
@@ -400,16 +439,62 @@ function stepResume(a) {
       <button class="btn sm ghost" data-act="dlResume" data-k="docx"${W.text ? '' : ' disabled'}>${I.dl} Word</button>
       <button class="btn sm" data-act="dlResume" data-k="both"${W.text ? '' : ' disabled'}>${I.dl} Both</button></div>
     ${W.busy === 'dl' ? '<div class="status"><span class="spin"></span> Making files…</div>' : ''}
-    ${(a.files || []).length ? `<div class="files">Saved to Downloads:${a.files.slice(-4).map((f) => `<div>· ${esc(f)}</div>`).join('')}</div>` : ''}</div>
+    ${(a.files || []).length ? `<div class="files">Saved to Downloads:${a.files.slice(-4).map((f) => `<div>· ${esc(f)}</div>`).join('')}</div>` : ''}</div>`;
+}
+
+// step 2 without AI: paste the resume JSON (e.g. copied from a chat), then make the resume from it
+function stepResumeJson(a) {
+  const W = S.wiz;
+  return `<div class="card"><h3>Resume JSON<span class="sp"></span><button class="btn xs ghost" data-act="modeAI">Use AI instead</button></h3>
+    <button class="btn block" data-act="genJson"${W.json.trim() && profile() ? '' : ' disabled'}>${I.spark} Generate with JSON</button>
+    <div class="status ${W.statusKind}">${esc(W.status)}</div>
+    <textarea class="in mono" id="resumeJson" rows="16" placeholder="Paste the resume JSON here (label, summary, highlights, skills, work[] with index, position, description, highlights), or a full resume JSON with basics and work.">${esc(W.json)}</textarea>
+    <div class="dim">A complete resume JSON (name, contact, summary, skills, experience, education) is printed exactly as given; the profile is not used for it. A tailoring-only JSON (label, summary, skills, work with index) is laid over the profile's jobs.</div></div>
+  ${resumeCards(a)}
   <div class="footer-act"><button class="btn ghost" style="flex:0 0 auto" data-act="step" data-n="1">Back</button><button class="btn" data-act="toFill"${W.text ? '' : ' disabled'}>Next: Fill Application ${I.chev}</button></div>`;
+}
+
+// accepts the tailoring JSON the AI returns, or a full resume JSON (basics + work)
+async function genFromJson() {
+  const p = profile();
+  const a = S.wiz.app;
+  if (!p) return toast('Pick a profile first.', 'err');
+  const box = document.getElementById('resumeJson');
+  if (box) S.wiz.json = box.value;
+  try {
+    let t = parseJson(S.wiz.json);
+    if (isFullResumeJson(t)) {
+      // a complete resume: it is printed exactly as given (its own employers, dates, education, contact)
+      const base = resumeFromJson(t, p.resume);
+      if (!base.work.length) throw new Error('The JSON has no experience entries.');
+      S.wiz.base = base;
+      S.wiz.text = toText(base);
+    } else {
+      // the AI's tailoring only: laid over the profile's facts
+      if (t.basics) t = { ...t, label: t.basics.label, summary: t.basics.summary, highlights: t.basics.highlights };
+      if (!t.summary && !(t.work || []).length && !(t.skills || []).length) throw new Error('The JSON has no summary, skills or work entries.');
+      S.wiz.base = null;
+      S.wiz.text = toText(mergeTailored(p.resume, t));
+    }
+    const resume = analyzeText(false);
+    await store.saveResume(a.id, { json: resume, text: S.wiz.text, template: a.template, industry: t.company_industry || '', base: S.wiz.base });
+    await store.saveFile(a.id, 'resume', null);
+    await saveApp({ resumeJson: S.wiz.json, status: a.status === 'draft' ? 'resume_ready' : a.status, atsScore: S.wiz.ats.score, risk: S.wiz.val.risk, industry: t.company_industry || a.industry || '', engine: 'json' });
+    S.wiz.status = `Done: ATS ${S.wiz.ats.score}%, consistency risk ${S.wiz.val.risk}%. Download the resume or go on to the application.`;
+    S.wiz.statusKind = 'ok';
+  } catch (err) {
+    S.wiz.status = err.message.replace('Press Generate again, or paste a corrected answer into the text box.', 'Check the pasted text.');
+    S.wiz.statusKind = 'err';
+  }
+  render();
 }
 
 function stepFill(a) {
   const W = S.wiz;
   return `<div class="card"><h3>Autofill<span class="sp"></span><span class="chip ${STATUS_CHIP[a.status] || ''}">${esc(STATUSES[a.status] || a.status)}</span></h3>
-    <div class="muted" style="margin-bottom:8px">Open the application form, then press the button here or the round ${I.spark} button on the right edge of the page. It fills what the page shows (and uploads the resume); you check it and press Next / Submit. Press it again on each new step.</div>
-    <div class="row"><button class="btn grow" data-act="fillNow"${W.fillBusy ? ' disabled' : ''}>${W.fillBusy ? '<span class="spin"></span> Filling…' : `${I.spark} Auto fill current tab`}</button>
-      ${a.applyUrl || a.url ? `<button class="btn ghost" data-act="openUrl" title="Open the job">${I.ext}</button>` : ''}</div>
+    <div class="muted" style="margin-bottom:8px">Open the application form, then press Auto fill here or the round ${I.spark} button on the right edge of the page. It fills only the EMPTY fields (anything already filled stays as it is): the usual questions from your profile, and the job's own questions by the AI chosen here, from the resume made in step 2. You check it and press Next / Submit; press it again on each new step.</div>
+    <div class="row">${W.fillBusy ? `<button class="btn grow red" data-act="stopFill" title="Stop the fill (fields already typed stay)"><span class="spin"></span> Filling… Stop</button>${['deepseek', 'chatgpt', 'claude'].includes(S.settings.ai.fillEngine) ? '<button class="btn ghost" data-act="grabFill" title="The chat has finished but Auto Bid is still waiting: take the answer from the chat tab now">Use answer now</button>' : ''}` : `<button class="btn grow" data-act="fillNow">${I.spark} Auto fill</button>`}
+      <select class="in" style="width:auto" data-change="fillEngine" title="AI that answers the job's own questions">${Object.entries(FILL_ENGINES).map(([k, v]) => opt(k, v, S.settings.ai.fillEngine)).join('')}</select></div>
     ${W.log.length ? `<div class="log" style="margin-top:8px">${W.log.map((l) => `<div class="${l.level || ''}">${esc(l.text)}</div>`).join('')}</div>` : ''}
     <div class="row" style="margin-top:10px"><button class="btn green grow" data-act="markApplied"${a.status === 'applied' ? ' disabled' : ''}>${a.status === 'applied' ? '✓ Applied' : 'Mark as applied'}</button>
       <select class="in" style="width:auto" data-change="status">${Object.entries(STATUSES).map(([k, v]) => opt(k, v, a.status)).join('')}</select></div>
@@ -461,7 +546,12 @@ function currentResume() {
   const ta = document.getElementById('resumeText');
   if (ta) S.wiz.text = ta.value;
   if (!S.wiz.text.trim()) return null;
-  return fromText(S.wiz.text, p.resume);
+  return fromText(S.wiz.text, factBase());
+}
+
+// the resume whose facts are fixed: the pasted JSON resume (Resume_3J), else the profile
+function factBase() {
+  return S.wiz.base || profile()?.resume;
 }
 
 function analyzeText(save = true) {
@@ -469,10 +559,10 @@ function analyzeText(save = true) {
   const r = currentResume();
   if (!r || !p) return null;
   const a = S.wiz.app;
-  S.wiz.ats = atsScore(r, a.jd, a.title, totalYears(p.resume));
-  S.wiz.val = validate(r, p.resume, { stackMode: p.prefs?.stackMode });
+  S.wiz.ats = atsScore(r, a.jd, a.title, totalYears(factBase()));
+  S.wiz.val = validate(r, factBase(), { stackMode: p.prefs?.stackMode });
   if (save && a.id) {
-    store.saveResume(a.id, { json: r, text: S.wiz.text, template: a.template });
+    store.saveResume(a.id, { json: r, text: S.wiz.text, template: a.template, base: S.wiz.base || null });
     store.saveFile(a.id, 'resume', null); // files are made again from the edited text
   }
   return r;
@@ -483,6 +573,8 @@ async function generate({ fixOnly = false } = {}) {
   const a = S.wiz.app;
   const s = S.settings;
   if (!p) return toast('Pick a profile first.', 'err');
+  const custom = S.wiz.mode === 'custom';
+  if (custom && !s.ai.customResumePrompt?.trim()) return toast('Add a custom resume prompt in Settings first.', 'err');
   const engine = S.wiz.engine || s.ai.resumeEngine;
   const ctl = new AbortController();
   S.wiz.abort = ctl;
@@ -491,7 +583,12 @@ async function generate({ fixOnly = false } = {}) {
   render();
   const [origin] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const job = { ...a, salary: salaryText(a) };
-  const prompt = buildPrompt({ profile: p, job, atsTarget: s.ai.atsTarget });
+  // facts the writer works from: the pasted JSON resume on the JSON board, else the profile
+  const factP = S.wiz.mode === 'json' && S.wiz.base ? { ...p, resume: S.wiz.base } : p;
+  // Resume_2C uses only the prompt from Settings, not the built-in rules
+  const prompt = custom
+    ? customPrompt({ template: s.ai.customResumePrompt, profile: factP, job })
+    : buildPrompt({ profile: factP, job, atsTarget: s.ai.atsTarget });
   let chatTab = S.wiz.chatTab || null;
   let last = null;
   const ask = async (msg, newChat) => {
@@ -499,17 +596,26 @@ async function generate({ fixOnly = false } = {}) {
       setStatus(`Asking ${s.ai.resumeModel}…`);
       return openaiChat({ apiKey: s.ai.openaiKey, model: s.ai.resumeModel, user: msg, schema: TAILOR_SCHEMA, maxTokens: 24000, effort: 'medium', signal: ctl.signal });
     }
-    const r = await askChat(engine, msg, { newChat, tabId: chatTab, onStatus: (t) => setStatus(t), signal: ctl.signal, returnTo: origin?.id });
+    S.wiz.grab = false;
+    const r = await askChat(engine, msg, { newChat, tabId: chatTab, onStatus: (t) => setStatus(t), signal: ctl.signal, returnTo: origin?.id, grab: () => S.wiz.grab });
     chatTab = r.tabId;
     S.wiz.chatTab = r.tabId;
     return r.text;
   };
   const apply = (t) => {
     last = t;
-    const r = mergeTailored(p.resume, t);
+    const r = mergeTailored(factP.resume, t);
     S.wiz.text = toText(r);
     const ta = document.getElementById('resumeText');
     if (ta) ta.value = S.wiz.text;
+    if (S.wiz.mode === 'json') {
+      // on the JSON board the box shows the JSON: keep it in step with an AI fix (in the pasted format)
+      let orig = null;
+      try { orig = parseJson(S.wiz.json); } catch {}
+      S.wiz.json = JSON.stringify(orig && isFullResumeJson(orig) ? patchResumeJson(orig, t) : t, null, 2);
+      const jb = document.getElementById('resumeJson');
+      if (jb) jb.value = S.wiz.json;
+    }
     return analyzeText(false);
   };
   const needsFix = () => S.wiz.val.issues.some((x) => x.severity !== 'low') || S.wiz.ats.score < s.ai.atsTarget;
@@ -531,9 +637,9 @@ async function generate({ fixOnly = false } = {}) {
         resume = apply(parseJson(await ask(msg, false)));
       }
     }
-    await store.saveResume(a.id, { json: resume, text: S.wiz.text, template: a.template, industry: last?.company_industry || '' });
+    await store.saveResume(a.id, { json: resume, text: S.wiz.text, template: a.template, industry: last?.company_industry || '', base: S.wiz.base || null });
     await store.saveFile(a.id, 'resume', null);
-    await saveApp({ status: a.status === 'draft' ? 'resume_ready' : a.status, atsScore: S.wiz.ats.score, risk: S.wiz.val.risk, industry: last?.company_industry || a.industry || '', engine });
+    await saveApp({ status: a.status === 'draft' ? 'resume_ready' : a.status, atsScore: S.wiz.ats.score, risk: S.wiz.val.risk, industry: last?.company_industry || a.industry || '', engine, ...(S.wiz.mode === 'json' ? { resumeJson: S.wiz.json } : {}) });
     S.wiz.status = `Done: ATS ${S.wiz.ats.score}%, consistency risk ${S.wiz.val.risk}%.${S.wiz.val.risk ? ' See the checks below; edit the text or press Fix with AI.' : ''}`;
     S.wiz.statusKind = 'ok';
     if (!s.ai.keepChatTab && chatTab) {
@@ -558,13 +664,25 @@ function resumeToTailored(r) {
   };
 }
 
+// the resume as JSON, saved next to the PDF / Word file: with Resume_3J it keeps the user's own JSON
+// format (with the edits of the resume text written in); otherwise the full resume in JSON Resume form
+function resumeJsonFile(r) {
+  if (S.wiz.mode === 'json') {
+    let orig = null;
+    try { orig = parseJson(S.wiz.json); } catch {}
+    if (orig && isFullResumeJson(orig)) return patchResumeJson(orig, resumeToTailored(r));
+  }
+  return r;
+}
+
 async function resumeFiles(kind) {
   const p = profile();
   const a = S.wiz.app;
   const r = analyzeText(true);
   if (!r) throw new Error('Nothing to export yet.');
   const html = renderResumeHtml(r, a.template);
-  const base = `${slug(r.basics?.name || 'Resume')}_${slug(a.company)}_Resume`;
+  const base = fileName(r.basics?.name); // KevinBurgess.pdf / .docx
+  const jsonBase = `${slug(r.basics?.name || 'Resume')}_${slug(companyOf(a))}_Resume`;
   const dir = appFolder(a, p);
   const out = [];
   if (kind === 'pdf' || kind === 'both') {
@@ -577,12 +695,41 @@ async function resumeFiles(kind) {
     out.push(await download(bytes, DOCX_TYPE, `${dir}/${base}.docx`));
     if (S.settings.fill.fileType === 'docx') await store.saveFile(a.id, 'resume', { b64: bytesToB64(bytes), name: `${base}.docx`, type: DOCX_TYPE });
   }
+  out.push(await download(new TextEncoder().encode(JSON.stringify(resumeJsonFile(r), null, 2)), 'application/json', `${dir}/${jsonBase}.json`));
   if (kind === 'both' || kind === 'pdf') {
-    const meta = [`Company: ${a.company}`, `Role: ${a.title}`, `Link: ${a.url}`, `Profile: ${p?.name}`, `ATS: ${S.wiz.ats?.score ?? ''}%  Risk: ${S.wiz.val?.risk ?? ''}%`, '', a.jd].join('\n');
+    const meta = [`Company: ${companyOf(a)}`, `Role: ${a.title}`, `Link: ${a.url}`, `Profile: ${p?.name}`, `ATS: ${S.wiz.ats?.score ?? ''}%  Risk: ${S.wiz.val?.risk ?? ''}%`, '', a.jd].join('\n');
     out.push(await download(new TextEncoder().encode(meta), 'text/plain', `${dir}/job.txt`));
   }
   await recordFiles(a, out.filter((f) => !f.endsWith('job.txt')));
+  out.cloudError = await saveResumeRow(r, out);
   return out;
+}
+
+// the resume as a row in Supabase's resumes table (method Extension2), next to the bots' rows: made on
+// the first download, updated by the next ones. Never stops the download: returns the error, if any.
+async function saveResumeRow(r, files) {
+  const a = S.wiz.app;
+  const path = (ext) => {
+    const f = files.find((x) => x.endsWith(ext));
+    return f ? savedPaths.get(f) || f : '';
+  };
+  const file = path('.pdf') || path('.docx');
+  const row = {
+    company: companyOf(a), role: a.title || '', job_link: a.url || '', location: a.location || '', salary: salaryText(a), jd: a.jd || '',
+    template: a.template || 'professional', resume_json: resumeJsonFile(r), cover_letter: a.coverLetter || '',
+    resume_dir: file ? file.replace(/[\\/][^\\/]*$/, '') : '', status: a.status === 'applied' ? 'applied' : 'generated',
+    ai_provider: { json: 'json', openai: 'openai' }[a.engine] || a.engine || '', ai_model: a.engine === 'openai' ? S.settings.ai.resumeModel || '' : '',
+    source_url: a.url || '', apply_url: a.applyUrl || '', notes: `Profile: ${a.profileName || ''} · ATS ${S.wiz.ats?.score ?? ''}% · risk ${S.wiz.val?.risk ?? ''}%`,
+    ...(path('.pdf') ? { pdf_path: path('.pdf') } : {}),
+    ...(a.appliedAt ? { applied_at: new Date(a.appliedAt).toISOString() } : {})
+  };
+  try {
+    const id = await store.saveResumeRow(row, a.resumeRowId);
+    if (id && id !== a.resumeRowId) S.wiz.app = await store.put('applications', { ...S.wiz.app, resumeRowId: id });
+  } catch (err) {
+    return err.message;
+  }
+  return '';
 }
 
 async function coverFiles(kind) {
@@ -593,7 +740,7 @@ async function coverFiles(kind) {
   if (letter !== a.coverLetter) await saveApp({ coverLetter: letter });
   const resume = (await store.getResume(a.id))?.json || p.resume;
   const html = renderCoverLetterHtml(resume, letter, a.template, { company: a.company, role: a.title });
-  const base = `${slug(resume.basics?.name || 'Cover')}_${slug(a.company)}_Cover_Letter`;
+  const base = `${fileName(resume.basics?.name, 'Cover')}_CL`;
   const dir = appFolder(a, p);
   const out = [];
   if (kind === 'pdf' || kind === 'both') {
@@ -627,7 +774,7 @@ async function genCover() {
     await store.saveFile(a.id, 'cover', null);
     // a PDF ready for cover-letter upload fields
     const html = renderCoverLetterHtml(resume, S.wiz.app.coverLetter, a.template, { company: a.company, role: a.title });
-    await store.saveFile(a.id, 'cover', { b64: await htmlToPdf(html), name: `${slug(resume.basics?.name || 'Cover')}_${slug(a.company)}_Cover_Letter.pdf`, type: 'application/pdf' });
+    await store.saveFile(a.id, 'cover', { b64: await htmlToPdf(html), name: `${fileName(resume.basics?.name, 'Cover')}_CL.pdf`, type: 'application/pdf' });
     S.wiz.coverStatus = 'Done. Edit it if you like; downloads use the text in the box.';
   } catch (err) {
     S.wiz.coverStatus = err.message;
@@ -676,7 +823,8 @@ function viewProfileEdit() {
   let body = '';
   if (P.tab === 'personal') {
     body = PERSONAL_FIELDS.map(([group, fields]) => `<fieldset><legend>${esc(group)}</legend><div class="grid2">${fields.map(([k, label, type]) =>
-      `<div><label class="f">${esc(label)}</label><input class="in" data-pf="${k}" type="${type || 'text'}" value="${esc(d.personal?.[k] || '')}"></div>`).join('')}</div></fieldset>`).join('')
+      `<div><label class="f">${esc(label)}</label><input class="in" data-pf="${k}" type="${type || 'text'}" value="${esc(d.personal?.[k] || '')}"></div>`).join('')}</div></fieldset>`
+      + (group === 'Background' ? educationEditor(d) : '')).join('')
       + `<fieldset><legend>Other answers for the AI</legend><textarea class="in" data-pf="other_info" rows="4" placeholder="Anything forms ask that is not above, e.g. clearance, travel, preferences">${esc(d.personal?.other_info || '')}</textarea></fieldset>`;
   } else if (P.tab === 'experience') {
     const work = d.resume.work || [];
@@ -702,9 +850,24 @@ function viewProfileEdit() {
   ${body}<div class="footer-act"><button class="btn" data-act="saveProfile">Save profile</button></div>`;
 }
 
+// Education printed on the resume (one entry per school), right under Background on the Personal tab
+function educationEditor(d) {
+  const ed = d.resume.education || [];
+  return `<fieldset><legend>Education (printed on the resume)</legend>
+    <div class="dim" style="margin-bottom:8px">Add each school, newest first. The resume prints them in this order; the AI never changes them. Form questions about your degree, major, school and graduation year are answered from this list (highest degree first).</div>
+    ${ed.map((e, i) => `<div class="job-ed"><div class="hd"><span class="grow">${esc(e.institution || `School ${i + 1}`)}</span><button class="btn xs ghost" data-act="eduMove" data-i="${i}"${i ? '' : ' disabled'}>↑</button><button class="btn xs red" data-act="eduDel" data-i="${i}">Remove</button></div>
+      <div class="grid2"><div><label class="f">Degree</label><input class="in" data-edu="${i}" data-k="studyType" value="${esc(e.studyType || '')}" placeholder="Bachelor of Science"></div>
+      <div><label class="f">Field of study</label><input class="in" data-edu="${i}" data-k="area" value="${esc(e.area || '')}" placeholder="Computer Science"></div></div>
+      <label class="f">School</label><input class="in" data-edu="${i}" data-k="institution" value="${esc(e.institution || '')}" placeholder="Michigan State University">
+      <div class="grid2"><div><label class="f">Start (YYYY-MM)</label><input class="in" data-edu="${i}" data-k="startDate" value="${esc(e.startDate || '')}"></div>
+      <div><label class="f">End (YYYY-MM)</label><input class="in" data-edu="${i}" data-k="endDate" value="${esc(e.endDate || '')}"></div></div></div>`).join('')}
+    <button class="btn sm ghost block" data-act="eduAdd">+ Add school</button></fieldset>`;
+}
+
 function collectProfile() {
   const d = S.prof.draft;
   for (const el of $app.querySelectorAll('[data-pf]')) d.personal[el.dataset.pf] = el.value;
+  for (const el of $app.querySelectorAll('[data-edu]')) d.resume.education[Number(el.dataset.edu)][el.dataset.k] = el.value.trim();
   for (const el of $app.querySelectorAll('[data-job]')) {
     const w = d.resume.work[Number(el.dataset.job)];
     const k = el.dataset.k;
@@ -735,9 +898,17 @@ function viewSettings() {
     <div class="dim" style="margin-top:4px">DeepSeek / ChatGPT chat use your signed-in account in a browser tab (no API cost). OpenAI API needs the key below.</div>
     ${inp('ai.openaiKey', 'OpenAI API key (form answers, cover letters, API resumes)', 'password', 'sk-…')}
     <div class="grid2"><div>${inp('ai.openaiModel', 'Model for form answers', 'text', 'gpt-5-mini')}</div><div>${inp('ai.resumeModel', 'Model for API resumes', 'text', 'gpt-5')}</div></div>
+    ${sel('ai.fillEngine', 'Form answers (step 3 Auto fill)', Object.entries(FILL_ENGINES))}
+    ${inp('ai.claudeKey', 'Claude API key (Claude key)', 'password', 'sk-ant-…')}
+    <div class="grid2"><div>${sel('ai.claudeModel', 'Claude API model', CLAUDE_MODELS.map((m) => [m, m]))}</div><div>${inp('ai.claudeCodeModel', 'Claude Code model (blank = default)', 'text', 'sonnet')}</div></div>
+    ${inp('ai.claudeCodeUrl', 'Claude Code bridge address', 'text', 'http://127.0.0.1:8765')}
+    <div class="dim" style="margin-top:4px">Claude Code uses your Claude login on this computer: keep <span class="mono">node extension-v2/bridge/claude-code-bridge.js</span> running while you fill. DeepSeek, ChatGPT and Claude use your signed-in chat tab.</div>
     ${sel('ai.coverEngine', 'Cover letter writer', Object.entries(ENGINES))}
     <div class="grid2"><div>${inp('ai.atsTarget', 'ATS target %', 'number')}</div><div>${inp('ai.autoFixRounds', 'Automatic fix rounds', 'number')}</div></div>
-    ${chk('ai.keepChatTab', 'Keep the ChatGPT / DeepSeek tab open after generating')}</div>
+    ${chk('ai.keepChatTab', 'Keep the ChatGPT / DeepSeek tab open after generating')}
+    <label class="f">Custom resume prompt (Resume_2C)</label>
+    <textarea class="in mono" data-s="ai.customResumePrompt" rows="10" placeholder="Your own instructions for the resume writer. Used by Resume_2C instead of the built-in prompt.">${esc(s.ai.customResumePrompt || '')}</textarea>
+    <div class="dim" style="margin-top:4px">Optional placeholders: {{profile}} {{job}} {{jd}} {{company}} {{title}} {{location}} {{output}}. Any of profile, job and output you leave out is added at the end, so the AI gets your work history and the job, and replies in the JSON the extension reads.</div></div>
   <div class="card"><h3>Autofill</h3>${chk('fill.showButton', 'Show the autofill button on the right edge of pages')}${chk('fill.uploadCover', 'Upload the cover letter where a form asks for one (after you generate it)')}
     ${sel('fill.fileType', 'Resume file to upload', [['pdf', 'PDF'], ['docx', 'Word (.docx)']])}
     ${inp('downloads.folder', 'Folder inside Downloads for resumes and cover letters')}</div>
@@ -769,6 +940,14 @@ function collectSettings() {
 // ---------- events ----------
 
 function afterRender() {
+  const jb = document.getElementById('resumeJson');
+  if (jb) {
+    jb.addEventListener('input', () => {
+      S.wiz.json = jb.value;
+      const b = $app.querySelector('[data-act=genJson]');
+      if (b) b.disabled = !jb.value.trim() || !profile();
+    });
+  }
   const ta = document.getElementById('resumeText');
   if (ta) {
     // pasting or typing a resume turns on the buttons that need text, without a re-render
@@ -910,7 +1089,7 @@ const actions = {
       const j = await send({ type: 'job:read' });
       const a = S.wiz.app;
       Object.assign(a, {
-        title: j.title || a.title, company: j.company || a.company, url: j.url || a.url, location: j.location || a.location,
+        title: j.title || a.title, company: j.company && !(looksLikeSite(j.company) && !looksLikeSite(a.company)) ? j.company : a.company, url: j.url || a.url, location: j.location || a.location,
         workMode: j.remote ? 'Remote' : a.workMode, jd: j.text && j.text.length > (a.jd || '').length ? j.text : a.jd, platform: jobsLib.platformOf(j.url) || a.platform
       });
       const m = /([\d,.]+)\s*k?\D{1,6}([\d,.]+)\s*k?/i.exec(j.salary || '');
@@ -923,8 +1102,10 @@ const actions = {
     S.wiz.busy = '';
     render();
   },
-  toResume: async () => {
+  toResume: async (el) => {
     readJobForm();
+    if (el?.dataset?.mode) S.wiz.mode = ['json', 'custom'].includes(el.dataset.mode) ? el.dataset.mode : 'ai';
+    if (S.wiz.mode !== 'json') S.wiz.base = null; // Resume_1O / 2C work from the profile's facts
     const a = S.wiz.app;
     const missing = [['title', 'Job title'], ['company', 'Company'], ['url', 'Job URL'], ['jd', 'Job description']].filter(([k]) => !String(a[k] || '').trim()).map(([, l]) => l);
     if (missing.length) {
@@ -943,9 +1124,22 @@ const actions = {
     render();
   },
   generate: () => generate(),
+  genJson: () => genFromJson(),
+  modeAI: () => {
+    S.wiz.mode = 'ai';
+    S.wiz.base = null;
+    S.wiz.status = '';
+    render();
+  },
   fixAI: () => generate({ fixOnly: true }),
   stopGen: () => S.wiz.abort?.abort(),
+  grabAnswer: () => {
+    S.wiz.grab = true;
+    setStatus('Taking the answer from the chat tab…');
+  },
   analyze: () => {
+    // on the JSON board, Analyze reads the JSON box again so edits there count
+    if (S.wiz.mode === 'json') return genFromJson();
     analyzeText(true);
     render();
   },
@@ -964,7 +1158,8 @@ const actions = {
     render();
     try {
       const out = await resumeFiles(el.dataset.k);
-      toast(`Saved: ${out.map((f) => f.split('/').pop()).join(', ')}`, 'ok');
+      if (out.cloudError) toast(`Downloaded, but not saved to Supabase: ${out.cloudError}`, 'err', 9000);
+      else toast(`Saved: ${out.map((f) => f.split('/').pop()).join(', ')}`, 'ok');
     } catch (err) {
       toast(err.message, 'err', 7000);
     }
@@ -990,7 +1185,12 @@ const actions = {
     if (S.wiz.app?.id) S.wiz.app = (await store.getDoc('applications', S.wiz.app.id)) || S.wiz.app;
     render();
   },
-  openUrl: () => chrome.tabs.create({ url: S.wiz.app.applyUrl || S.wiz.app.url, active: true }),
+  stopFill: () => {
+    send({ type: 'fill:stop' }).catch(() => {});
+    S.wiz.log.push({ text: 'Stopping…', level: 'warn' });
+    render();
+  },
+  grabFill: () => send({ type: 'fill:grab' }).catch(() => {}),
   markApplied: async () => {
     await saveApp({ status: 'applied', appliedAt: Date.now() });
     toast('Saved as applied.', 'ok');
@@ -1025,6 +1225,23 @@ const actions = {
       return toast('Resume JSON: ' + err.message, 'err');
     }
     S.prof.tab = el.dataset.t;
+    render();
+  },
+  eduAdd: () => {
+    collectProfile();
+    (S.prof.draft.resume.education ||= []).push({ studyType: '', area: '', institution: '', startDate: '', endDate: '' });
+    render();
+  },
+  eduDel: (el) => {
+    collectProfile();
+    S.prof.draft.resume.education.splice(Number(el.dataset.i), 1);
+    render();
+  },
+  eduMove: (el) => {
+    collectProfile();
+    const e = S.prof.draft.resume.education;
+    const i = Number(el.dataset.i);
+    [e[i - 1], e[i]] = [e[i], e[i - 1]];
     render();
   },
   jobAdd: () => {
@@ -1106,6 +1323,12 @@ const changes = {
   status: async (el) => {
     await saveApp({ status: el.value, ...(el.value === 'applied' && !S.wiz.app.appliedAt ? { appliedAt: Date.now() } : {}) });
     render();
+  },
+  fillEngine: async (el) => {
+    S.settings = await store.saveSettings({ ai: { fillEngine: el.value } });
+    const need = { openai: !S.settings.ai.openaiKey && 'an OpenAI key', claudeKey: !S.settings.ai.claudeKey && 'a Claude API key' }[el.value];
+    if (need) toast(`Add ${need} in Settings → AI.`, 'err', 6000);
+    if (el.value === 'claudeCode') toast('Claude Code needs the bridge running: node extension-v2/bridge/claude-code-bridge.js', '', 7000);
   },
   coverEngine: async (el) => {
     S.settings = await store.saveSettings({ ai: { coverEngine: el.value } });
@@ -1193,6 +1416,14 @@ $app.addEventListener('input', (e) => {
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'fill:log' && S.view === 'apply') {
+    // a fill started from the page's round button: show the Stop button here too
+    if (!S.wiz.fillBusy) {
+      S.wiz.fillBusy = 'page';
+      S.wiz.log = [];
+      S.wiz.log.push({ text: msg.text, level: msg.level });
+      if (S.wiz.step === 3) render();
+      return;
+    }
     S.wiz.log.push({ text: msg.text, level: msg.level });
     const log = $app.querySelector('.log');
     if (log) {
@@ -1205,7 +1436,8 @@ chrome.runtime.onMessage.addListener((msg) => {
   } else if (msg.type === 'fill:done') {
     const d = msg.data;
     if (S.view === 'apply') {
-      const lines = d.status === 'success' ? [{ text: 'The page says the application was submitted.', level: 'ok' }]
+      const lines = d.status === 'stopped' ? [{ text: `Stopped. ${d.filled} field(s) were filled before that.`, level: 'warn' }]
+        : d.status === 'success' ? [{ text: 'The page says the application was submitted.', level: 'ok' }]
         : d.status === 'none' ? [{ text: d.note, level: 'warn' }]
           : [{ text: `Filled ${d.filled} field(s)${d.uploaded ? ', resume uploaded' : ''}.`, level: 'ok' },
             ...(d.left ? [{ text: `${d.left} required field(s) still empty.`, level: 'warn' }] : []),
@@ -1213,6 +1445,7 @@ chrome.runtime.onMessage.addListener((msg) => {
             ...(d.note ? [{ text: d.note, level: 'warn' }] : []),
             { text: 'Check the page, then press Next / Submit yourself.' }];
       S.wiz.log.push(...lines);
+      if (S.wiz.fillBusy === 'page') S.wiz.fillBusy = false;
       if (!S.wiz.fillBusy) render();
     }
   } else if (msg.type === 'app:changed') {

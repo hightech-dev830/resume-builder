@@ -35,6 +35,13 @@ export function pickOption(options, prefs) {
 }
 
 const v = (k) => (p) => p[k] || '';
+// dropdown options for the highest degree (from the profile's Education list)
+const DEGREE_CHOICES = {
+  Doctorate: [/^doctor/, /ph\.?\s?d/, /doctor/],
+  Master: [/^master/, /master/, /^mba\b|^m\.?s\b/],
+  Bachelor: [/^bachelor/, /bachelor/, /^bs\b|^b\.s/],
+  Associate: [/^associate/, /associate/]
+};
 // self-identification: "decline" options, and whether the profile's answer is a decline (or missing)
 const DECLINE = [/decline|prefer not|not (wish|want) to|don'?t wish|choose not|do not wish|rather not/];
 const declines = (s, emptyIsDefault = false) => (!String(s || '').trim() ? !emptyIsDefault : DECLINE[0].test(String(s).toLowerCase()));
@@ -98,7 +105,7 @@ const RULES = [
   { re: /current (job )?title|current (role|position)|most recent (job )?title/, text: v('current_title') },
   { re: /graduation (year|date)|year.*graduat/, text: v('graduation_year') },
   { re: /school|university|college|institution/, not: /high school/, combo: v('school'), text: v('school') },
-  { re: /\bdegree\b/, not: /year|date/, choose: () => [/^bachelor/, /bachelor/, /^bs\b|^b\.s/], text: v('highest_degree') },
+  { re: /\bdegree\b/, not: /year|date/, choose: (p) => DEGREE_CHOICES[p.highest_degree] || DEGREE_CHOICES.Bachelor, text: v('highest_degree') },
   { re: /major|field of study|discipline|area of study/, choose: (p) => [new RegExp(norm(p.degree_field || 'computer science'))], text: v('degree_field') },
   { re: /total years|years of (professional |relevant |work |industry )?experience\b(?! (with|in|using))/, text: v('years_experience') },
   { re: /salary|compensation|pay expectation|desired pay|expected (pay|salary)|rate expectation/, text: v('salary_expectation') }

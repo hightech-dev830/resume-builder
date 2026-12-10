@@ -34,7 +34,16 @@ ALTER TABLE public.resumes ADD COLUMN IF NOT EXISTS ai_model    TEXT NOT NULL DE
 ALTER TABLE public.resumes ADD COLUMN IF NOT EXISTS prompt_used TEXT NOT NULL DEFAULT '';
 
 -- auto-bid extension (same as migrations/002_auto_bid.sql)
-ALTER TABLE public.resumes ADD COLUMN IF NOT EXISTS source     TEXT NOT NULL DEFAULT 'manual'; -- 'manual' | 'jobright'
+-- method: the program that made the resume (was `source`; see migrations/005_resume_method.sql, which
+-- also converts the old values and lets extension v2 write its own rows)
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'resumes' AND column_name = 'source')
+     AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'resumes' AND column_name = 'method') THEN
+    ALTER TABLE public.resumes RENAME COLUMN source TO method;
+  END IF;
+END $$;
+ALTER TABLE public.resumes ADD COLUMN IF NOT EXISTS method     TEXT NOT NULL DEFAULT 'manual'; -- P_Auto_Ashby | Extension2 | …
 ALTER TABLE public.resumes ADD COLUMN IF NOT EXISTS source_url TEXT NOT NULL DEFAULT '';       -- job-board page (jobright.ai/jobs/info/…)
 ALTER TABLE public.resumes ADD COLUMN IF NOT EXISTS apply_url  TEXT NOT NULL DEFAULT '';       -- company application page the bot filled
 ALTER TABLE public.resumes ADD COLUMN IF NOT EXISTS bot_status TEXT NOT NULL DEFAULT '';       -- preparing | applying | applied | needs_attention | failed | skipped

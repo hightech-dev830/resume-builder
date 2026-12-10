@@ -13,11 +13,17 @@ export const DEFAULT_SETTINGS = {
   ai: {
     openaiKey: '',
     openaiModel: 'gpt-5-mini',      // answers on forms, cover letters
+    fillEngine: 'openai',           // step 3 answers: deepseek | chatgpt | openai | claude | claudeCode | claudeKey
+    claudeKey: '',                  // Anthropic API key (fillEngine claudeKey)
+    claudeModel: 'claude-opus-5-5',
+    claudeCodeUrl: 'http://127.0.0.1:8765', // bridge/claude-code-bridge.js
+    claudeCodeModel: '',
     resumeEngine: 'deepseek',       // deepseek | chatgpt | openai
     resumeModel: 'gpt-5',           // when resumeEngine = openai
     coverEngine: 'openai',          // openai | deepseek | chatgpt
     autoFixRounds: 1,               // after a resume is generated: ask the chat to fix validation issues this many times
     atsTarget: 95,
+    customResumePrompt: '',         // Resume_2C: your own prompt, used instead of the built-in one
     keepChatTab: true               // leave the ChatGPT / DeepSeek tab open after generating
   },
   jobs: {
@@ -104,6 +110,12 @@ async function cloud() {
     await set('session', sess);
   }
   return { db: s.supabase, token: sess.accessToken, uid: sess.uid };
+}
+
+// a row in Supabase's resumes table (see cloudDb.saveResume); null when not signed in to Supabase
+export async function saveResumeRow(row, id = null) {
+  const c = await cloud();
+  return c ? cloudDb.saveResume(c.db, c.token, row, id) : null;
 }
 
 // ---------- collections: profiles, applications ----------
