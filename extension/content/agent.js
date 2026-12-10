@@ -129,43 +129,9 @@
       || !!el.closest('[data-automation-id*="multiselect" i], [data-uxi-widget-type="selectinput"], [data-automation-id="searchBox"]');
   }
 
-  // Upload boxes that already show a file (Greenhouse "Autofill my application" puts your saved base
-  // resume there: "Resume/CV  Kevin_..._Resume.pdf ×"). The box is the smallest one around the input
-  // or the × button that names Resume / CV / Cover letter; the file is the name next to the × button.
-  const FILE_NAME = /[^\s/\\]+\.(pdf|docx?|rtf|txt|odt|pages)\b/i;
-  const UPLOAD_LABEL = /resume|\bcv\b|curriculum|cover letter/i;
-  function uploadBlock(el) {
-    let p = el?.parentElement;
-    for (let i = 0; i < 7 && p && p !== document.body; i++, p = p.parentElement) {
-      const t = textOf(p);
-      if (t.length > 700) break;
-      if (UPLOAD_LABEL.test(t)) return p;
-    }
-    return null;
-  }
-  function isRemoveBtn(b) {
-    if (!visible(b)) return false;
-    const t = clean(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${textOf(b)}`);
-    return /^(remove|delete|clear)\b|\b(remove|delete) (file|attachment|resume|cv)\b|^[×✕✖xX]$/.test(t) || (!t && !!b.querySelector('svg'));
-  }
-  function attachedFile(block) {
-    if (!block) return null;
-    for (const b of block.querySelectorAll('button, [role="button"], a')) {
-      if (!isRemoveBtn(b)) continue;
-      for (let p = b.parentElement, i = 0; p && i < 3; p = p.parentElement, i++) {
-        const m = textOf(p).match(FILE_NAME);
-        if (m) return { name: m[0], remove: b };
-        if (p === block) break;
-      }
-    }
-    return null;
-  }
-
   function snapshot() {
     const fields = [];
     const groups = new Map();
-    const dateBoxes = new Set();
-    const uploadBoxes = new Set();
 
     for (const el of deepAll('input, textarea, select, [contenteditable="true"], [role="combobox"]:not(input), button[aria-haspopup="listbox"]')) {
       const type = (el.getAttribute('type') || el.type || '').toLowerCase();
@@ -173,26 +139,6 @@
       const isFile = type === 'file';
       if (!isFile && !visible(el) && !(type === 'radio' || type === 'checkbox')) continue;
       if (el.disabled) continue;
-
-      // Workday date: separate Month / Day / Year boxes, listed (and filled) as one "date" field
-      if (el.matches('input[data-automation-id^="dateSection"]')) {
-        const wrap = workdayDateWrap(el);
-        if (dateBoxes.has(wrap)) continue;
-        dateBoxes.add(wrap);
-        const secs = dateSections(wrap);
-        const box = el.closest('[data-automation-id^="formField"], fieldset') || wrap;
-        const lab = box.querySelector('legend, label, [data-automation-id="formLabel"]');
-        const question = clean((lab && textOf(lab)) || precedingText(wrap)).slice(0, 250);
-        const f = {
-          id: idOf(secs[0]), kind: 'date', label: question, question, placeholder: secs.map((s) => s.placeholder || '').join('/'),
-          value: secs.every((s) => /\d/.test(s.value)) ? secs.map((s) => s.value).join('/') : '',
-          required: /[*✱]/.test(question) || secs.some((s) => s.required || s.getAttribute('aria-required') === 'true')
-        };
-        const err = fieldError(secs[0]) || fieldError(box);
-        if (err) f.error = err;
-        fields.push(f);
-        continue;
-      }
 
       if (type === 'radio' || type === 'checkbox') {
         const name = el.name || '';
@@ -215,17 +161,6 @@
         f.hidden = !visible(el);
         f.value = el.files?.length ? [...el.files].map((x) => x.name).join(', ') : '';
         if (!f.label) f.label = textOf(el.closest('div, section, fieldset'))?.slice(0, 160);
-        // the site shows a file here that the input does not hold (put there by the site's autofill)
-        const box = uploadBlock(el);
-        if (box) {
-          uploadBoxes.add(box);
-          const shown = attachedFile(box);
-          if (shown && !f.value) {
-            f.value = shown.name;
-            f.removeId = idOf(shown.remove);
-          }
-          if (!UPLOAD_LABEL.test(f.label || '')) f.label = `${textOf(box).slice(0, 80)} ${f.label || ''}`.trim();
-        }
       } else if (el.tagName === 'SELECT') {
         f.kind = 'select';
         f.options = [...el.options].map((o) => clean(o.text)).filter(Boolean);
@@ -245,9 +180,6 @@
         const container = el.closest('[class*="select" i], [class*="dropdown" i]');
         const single = container?.querySelector('[class*="singleValue" i], [class*="single-value" i], [class*="selected" i]');
         f.value = clean(shown || (single ? textOf(single) : '')).slice(0, 120);
-        // Workday prompt ("× LinkedIn" pill above an empty search box): the pill is the answer
-        const pills = workdayPills(el);
-        if (pills.length) f.value = pills.join(' | ').slice(0, 120);
       } else {
         f.kind = type || 'text';
         f.value = type === 'password' ? (el.value ? '(filled)' : '') : clean(el.value).slice(0, 200);
@@ -255,18 +187,6 @@
       const err = fieldError(el);
       if (err) f.error = err;
       fields.push(f);
-    }
-
-    // a Resume / Cover letter box that shows a file and has no file input any more: listed as a file
-    // field (its id is the × button) so the file can be swapped for the tailored one
-    for (const b of deepAll('button, [role="button"], a')) {
-      if (!isRemoveBtn(b)) continue;
-      const box = uploadBlock(b);
-      if (!box || [...uploadBoxes].some((u) => u.contains(box) || box.contains(u))) continue;
-      const shown = attachedFile(box);
-      if (!shown || shown.remove !== b) continue;
-      uploadBoxes.add(box);
-      fields.push({ id: idOf(b), kind: 'file', label: textOf(box).replace(shown.name, '').slice(0, 120), value: shown.name, removeId: idOf(b), required: /[*✱]/.test(textOf(box)) });
     }
 
     for (const [key, inputs] of groups) {
@@ -288,101 +208,23 @@
       });
     }
 
-    // Yes/No questions drawn as buttons, with no input behind them ("Are you legally authorized…?" [Yes] [No]):
-    // Ashby, and many custom forms where each button sits in its own box or is a div/label, not a <button>.
-    // Listed as a radio group on the smallest box holding both answers; "select" clicks the matching one.
-    const YESNO = /^(yes|no)$/i;
-    const CLICKABLE = 'button, [role="button"], [role="radio"], [role="option"], [role="switch"], label, a, [tabindex]';
-    const yesNoOpts = [];
-    for (const el of deepAll('button, [role="button"], [role="radio"], [role="option"], label, a, [tabindex], div, span')) {
-      const raw = (el.textContent || '').trim();
-      if (raw.length > 5 || !YESNO.test(raw) || !visible(el)) continue;
-      // radios / checkboxes with real inputs are read above as radio groups
-      if (el.querySelector('input[type="radio"], input[type="checkbox"]') || el.closest('label')?.querySelector('input[type="radio"], input[type="checkbox"]')) continue;
-      if (el.closest('[role="dialog"] footer, nav, header')) continue;
-      const target = el.closest(CLICKABLE) || el;
-      if (!yesNoOpts.includes(target) && !yesNoOpts.some((o) => o.contains(target) || target.contains(o))) yesNoOpts.push(target);
-    }
-    const isOn = (o) => {
-      for (const n of [o, o.firstElementChild, o.parentElement].filter(Boolean)) {
-        if (['aria-pressed', 'aria-checked', 'aria-selected', 'data-selected', 'data-checked', 'data-active'].some((a) => n.getAttribute(a) === 'true')) return true;
-        if (/^(on|checked|active|selected)$/i.test(n.getAttribute('data-state') || '')) return true;
-        const cls = typeof n.className === 'string' ? n.className : '';
-        if (/(^|[\s_-])(active|selected|checked|isSelected|is-selected|is-active)(?![a-z])/i.test(cls)) return true;
-      }
-      return o.dataset.abchosen === '1'; // what the bot clicked last time
-    };
-    const btnRows = new Set();
-    for (const o of yesNoOpts) {
-      if (btnRows.size && [...btnRows].some((r) => r.contains(o))) continue;
-      // the smallest box that holds a Yes and a No (and only a few answers: not two questions)
-      let row = o.parentElement;
-      let opts = [];
-      for (let i = 0; i < 5 && row && row !== document.body; i++, row = row.parentElement) {
-        opts = yesNoOpts.filter((x) => row.contains(x));
-        if (opts.some((x) => /^yes$/i.test(textOf(x))) && opts.some((x) => /^no$/i.test(textOf(x)))) break;
-      }
-      if (!row || row === document.body || opts.length < 2 || opts.length > 4) continue;
-      if (!opts.some((x) => /^yes$/i.test(textOf(x))) || !opts.some((x) => /^no$/i.test(textOf(x)))) continue;
-      btnRows.add(row);
-      opts.forEach((x) => (x.dataset.abopt = '1'));
-      // the question: a label / legend / heading near the box, else the text before it
-      let question = '';
-      const before = (l) => !!(l.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING);
-      const okLabel = (l) => !l.contains(row) && !row.contains(l) && !l.querySelector('[data-abopt]') && textOf(l).length > 8 && textOf(l).length < 400 && !YESNO.test(textOf(l));
-      for (let box = row.parentElement, i = 0; box && i < 4 && !question; box = box.parentElement, i++) {
-        // the text right above the buttons (the last one before them), widened to its whole label
-        // so the required "*" comes along
-        let lab = [...box.querySelectorAll('label, legend, [class*="title" i], [class*="question" i], [class*="label" i], h2, h3, h4, h5, p, span, div')]
-          .filter((l) => okLabel(l) && before(l)).pop();
-        while (lab && lab.parentElement && lab.parentElement !== box && okLabel(lab.parentElement)) lab = lab.parentElement;
-        if (lab) question = textOf(lab).slice(0, 300);
-      }
-      if (!question) question = precedingText(row).slice(0, 300);
-      row.dataset.abbtns = '1';
-      fields.push({
-        id: idOf(row), kind: 'radio group', question, label: '', options: opts.map(textOf),
-        value: opts.filter(isOn).map(textOf).join(' | '),
-        required: /[*✱]|\(required\)/.test(question), error: fieldError(row)
-      });
-    }
-
     const buttons = [];
     const seen = new Set();
-    // dropdown buttons ("Apply Now ▾" opens a menu with "Apply Now" / "Apply with LinkedIn"):
-    // the toggle is marked `menu`, the entries of the open menu `inMenu`
-    const MENU_SEL = '[role="menu"], [role="menuitem"], [class*="dropdown-menu" i], [class*="dropdown-content" i], [class*="dropdown-list" i], [class*="popover" i], [class*="menu-list" i]';
-    const isToggle = (el) => /^(true|menu)$/i.test(el.getAttribute('aria-haspopup') || '') || el.hasAttribute('aria-expanded')
-      || /[▾▼⌄˅]\s*$/.test(el.innerText || '') || !!el.querySelector('[class*="caret" i], [class*="chevron" i], [class*="arrow-down" i]')
-      || /dropdown-toggle/i.test(el.className?.baseVal ?? el.className ?? '');
-    for (const el of deepAll('button, input[type="submit"], input[type="button"], [role="button"], a[href], [role="link"], [role="tab"], [role="menuitem"], [role="menu"] a, [class*="dropdown-menu" i] a, [class*="dropdown-menu" i] li')) {
+    for (const el of deepAll('button, input[type="submit"], input[type="button"], [role="button"], a[href], [role="link"], [role="tab"]')) {
       if (!visible(el) || seen.has(el)) continue;
       if (el.getAttribute('aria-haspopup') === 'listbox') continue;
-      if (el.closest('[data-abopt]')) continue; // a Yes/No answer, listed as a field
       const text = clean(el.innerText || el.value || el.getAttribute('aria-label') || el.title).slice(0, 80);
       if (!text) continue;
-      const inMenu = !!el.closest(MENU_SEL);
-      if (el.tagName === 'LI' && el.querySelector('a, button')) continue; // its link/button is listed itself
       const isLink = el.tagName === 'A' && !el.getAttribute('role');
       // plain links are only interesting when they look like actions
-      if (isLink && !/apply|application|next|continue|submit|sign ?in|log ?in|register|sign ?up|create|account|accept|agree|start|review|upload|resume|skip|proceed|manual|yes|no thanks|later|close/i.test(text)) continue;
+      if (isLink && !/apply|next|continue|submit|sign ?in|log ?in|register|sign ?up|create|account|accept|agree|start|review|upload|resume|skip|proceed|manual|yes|no thanks|later|close/i.test(text)) continue;
       seen.add(el);
-      buttons.push({
-        id: idOf(el), kind: isLink ? 'link' : 'button', text, href: isLink ? String(el.getAttribute('href') || '').slice(0, 80) : '',
-        disabled: el.disabled || el.getAttribute('aria-disabled') === 'true',
-        ...(inMenu ? { inMenu: true } : !inMenu && isToggle(el) ? { menu: true } : {})
-      });
+      buttons.push({ id: idOf(el), kind: isLink ? 'link' : 'button', text, href: isLink ? String(el.getAttribute('href') || '').slice(0, 80) : '', disabled: el.disabled || el.getAttribute('aria-disabled') === 'true' });
       if (buttons.length >= 90) break;
     }
 
     const errors = deepAll('[role="alert"], [aria-live="assertive"], [class*="error" i]:not(input):not(select), [class*="invalid" i]:not(input)')
-      .filter(visible)
-      // an error summary ("Your form needs corrections" + one line per missing field) is read line by line
-      .flatMap((el) => {
-        const items = [...el.querySelectorAll('li')].filter(visible).map(textOf).filter(Boolean);
-        return items.length ? items : [textOf(el)];
-      })
-      .filter((t) => t && t.length < 400);
+      .filter(visible).map(textOf).filter((t) => t && t.length < 200);
 
     const text = textOf(document.body).slice(0, 9000);
     return {
@@ -505,46 +347,6 @@
 
   function fire(el, ...types) {
     for (const t of types) el.dispatchEvent(new Event(t, { bubbles: true, composed: true }));
-  }
-
-  // Workday date boxes ("dateSectionMonth-input", "…Day…", "…Year…"): the box holding all of them
-  function workdayDateWrap(el) {
-    let w = el.parentElement;
-    while (w && w.querySelectorAll('input[data-automation-id^="dateSection"]').length < 2 && !w.matches('[data-automation-id^="formField"], fieldset')) w = w.parentElement;
-    return w || el.parentElement;
-  }
-  const dateSections = (wrap) => [...wrap.querySelectorAll('input[data-automation-id^="dateSection"]')];
-  // "2026-12-01", "12/01/2026", "December 1, 2026" -> { y, m, d }
-  function dateParts(v) {
-    const s = String(v).trim();
-    let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
-    if (m) return { y: m[1], m: m[2], d: m[3] };
-    m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/.exec(s);
-    if (m) return { y: m[3], m: m[1], d: m[2] };
-    const d = new Date(s);
-    return isNaN(d) ? null : { y: String(d.getFullYear()), m: String(d.getMonth() + 1), d: String(d.getDate()) };
-  }
-  // typed box by box like a person (Workday's date widget ignores a value set from script)
-  function fillWorkdayDate(el, value) {
-    const p = dateParts(value);
-    if (!p) return false;
-    const secs = dateSections(workdayDateWrap(el));
-    for (const s of secs) {
-      const id = s.getAttribute('data-automation-id') || '';
-      const v = /month/i.test(id) ? p.m.padStart(2, '0') : /day/i.test(id) ? p.d.padStart(2, '0') : p.y;
-      s.scrollIntoView?.({ block: 'center' });
-      s.focus();
-      s.click?.();
-      document.execCommand('selectAll', false, null);
-      if (!document.execCommand('insertText', false, v)) {
-        setNativeValue(s, v);
-        s.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: v, inputType: 'insertText' }));
-      }
-      fire(s, 'change');
-    }
-    secs[secs.length - 1]?.blur();
-    fire(secs[secs.length - 1], 'blur', 'focusout');
-    return secs.every((s) => /\d/.test(s.value));
   }
 
   function toDateInput(v) {
@@ -710,89 +512,7 @@
     return picked;
   }
 
-  // ---- Workday prompts ("How Did You Hear About Us?") ----
-  // A search box over a menu whose entries can be folders ("Social Media >", "Job Boards >"): clicking a
-  // folder only opens its list, and the answer is set once a leaf ("LinkedIn Jobs") is clicked; it then
-  // shows as a "× LinkedIn Jobs" pill.
-  const WD_PROMPT = '[data-uxi-widget-type="selectinput"], [data-automation-id*="multiselect" i], [data-automation-id="searchBox"]';
-  const workdayBox = (el) => el.closest('[data-automation-id^="formField"]') || el.closest(WD_PROMPT)?.parentElement || null;
-  function workdayPills(el) {
-    if (!el.closest(WD_PROMPT)) return [];
-    const box = workdayBox(el);
-    if (!box) return [];
-    return [...box.querySelectorAll('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] [role="listitem"], [data-automation-id="selectedItemList"] li')]
-      .filter(visible).map((p) => clean(textOf(p)).replace(/^[×x✕]\s*/, '')).filter(Boolean);
-  }
-  const wdOptions = () => deepAll('[data-automation-id="promptOption"], [data-automation-id="promptLeafNode"], [role="option"]')
-    .filter((o) => visible(o) && textOf(o) && textOf(o).length < 200 && !NOT_AN_OPTION.test(textOf(o)));
-  // when nothing matches the wanted answer, any sensible entry will do ("the most important is to click one")
-  const WD_FALLBACK = [/linkedin/i, /indeed/i, /jobright/i, /google/i, /job ?board/i, /website|online|internet|career site/i, /social/i];
-  function wdPick(opts, value) {
-    const hit = bestMatch(opts, value, textOf);
-    if (hit) return hit;
-    for (const re of WD_FALLBACK) {
-      const o = opts.find((x) => re.test(textOf(x)) && !isOtherOption(textOf(x)));
-      if (o) return o;
-    }
-    return opts.find((x) => !isOtherOption(textOf(x)) && !/referr|employee|agency|job fair|event/i.test(textOf(x)))
-      || opts.find((x) => !isOtherOption(textOf(x))) || opts[0] || null;
-  }
-  async function chooseWorkday(el, value) {
-    const input = el.tagName === 'INPUT' ? el : el.querySelector('input') || el;
-    const before = workdayPills(el).length;
-    const done = () => workdayPills(el).length > before;
-    const finish = async (txt) => {
-      closeDropdown(el, input);
-      await sleep(150);
-      return txt;
-    };
-    realClick(el);
-    await sleep(400);
-    // 1. search: Workday lists matching leaves after Enter
-    if (input.tagName === 'INPUT' && value) {
-      input.focus();
-      setNativeValue(input, value);
-      input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: value, inputType: 'insertText' }));
-      for (const type of ['keydown', 'keypress', 'keyup']) input.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
-      await sleep(900);
-      const hit = bestMatch(wdOptions(), value, textOf);
-      if (hit) {
-        realClick(hit);
-        await sleep(600);
-        if (done()) return finish(textOf(hit));
-      }
-      // 2. clear the search and walk the menu instead
-      setNativeValue(input, '');
-      input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: '', inputType: 'deleteContentBackward' }));
-      await sleep(700);
-    }
-    if (!wdOptions().length) {
-      realClick(el);
-      await sleep(600);
-    }
-    // folder -> its list -> … -> a leaf (at most 4 levels)
-    let last = '';
-    for (let depth = 0; depth < 4; depth++) {
-      const opts = wdOptions();
-      if (!opts.length) break;
-      const pick = wdPick(opts, value);
-      if (!pick) break;
-      last = textOf(pick);
-      // a leaf row has a radio / checkbox; clicking it (or its input) sets the answer
-      const radio = pick.querySelector('input[type="radio"], input[type="checkbox"]');
-      realClick(radio || pick);
-      await sleep(700);
-      if (done()) return finish(last);
-    }
-    await finish('');
-    return done() ? last : '';
-  }
-
   async function chooseOption(el, value, strict) {
-    if (el.closest(WD_PROMPT)) {
-      const got = await chooseWorkday(el, value);
-      if (got) return got;
-    }
     const input = el.tagName === 'INPUT' ? el : el.querySelector('input') || el;
     realClick(el);
     await sleep(250);
@@ -866,23 +586,6 @@
     return true;
   }
 
-  // A box that already shows another file (your base resume): press its × button, wait for the upload
-  // input to come back, and upload the tailored file there.
-  async function replaceFile(el, removeBtn, file, cover) {
-    const box = uploadBlock(removeBtn || el);
-    if (removeBtn?.isConnected) realClick(removeBtn);
-    const want = cover ? /cover letter/i : /resume|\bcv\b|curriculum/i;
-    for (let i = 0; i < 15; i++) {
-      await sleep(200);
-      let input = el?.isConnected && el.matches('input[type="file"]') ? el : null;
-      if (!input && box?.isConnected) input = box.querySelector('input[type="file"]');
-      if (!input) input = deepAll('input[type="file"]').find((x) => want.test(textOf(uploadBlock(x))));
-      // the old file is gone (or, on the last try, the input is there anyway): upload the new one
-      if (input && (!attachedFile(uploadBlock(input)) || i === 14)) return upload(input, file);
-    }
-    return false;
-  }
-
   function withSecrets(value, secrets) {
     return String(value ?? '').replace(/\{\{(\w+)\}\}/g, (m, k) => (secrets && secrets[k] != null ? secrets[k] : m));
   }
@@ -901,20 +604,10 @@
       try {
         switch (a.op) {
           case 'fill':
-            ok = el.matches('input[data-automation-id^="dateSection"]') ? fillWorkdayDate(el, value) : fillText(el, value);
+            ok = fillText(el, value);
             break;
           case 'select':
-            if (el.dataset.abbtns) {
-              // a Yes/No button row: click the button with that answer
-              const opts = [...el.querySelectorAll('[data-abopt]')];
-              const hit = opts.find((o) => textOf(o).toLowerCase() === clean(value).toLowerCase()) || bestMatch(opts, value, textOf);
-              if (hit) {
-                realClick(hit);
-                opts.forEach((o) => delete o.dataset.abchosen);
-                hit.dataset.abchosen = '1';
-                ok = true;
-              } else note = `no option matches "${a.value}"; the options are: ${opts.map(textOf).join(' | ')}`;
-            } else if (el.tagName === 'SELECT') ok = selectNative(el, value);
+            if (el.tagName === 'SELECT') ok = selectNative(el, value);
             else if (el.type === 'radio' || el.type === 'checkbox') ok = selectGroup(el, value);
             else {
               note = await choose(el, value); // custom dropdown
@@ -943,7 +636,6 @@
           case 'upload_cover': {
             const f = a.op === 'upload_resume' ? files?.resume : files?.cover;
             if (!f) note = 'file not available';
-            else if (a.remove) ok = await replaceFile(el, byId(a.remove), f, a.op === 'upload_cover');
             else ok = await upload(el, f);
             break;
           }
@@ -988,41 +680,46 @@
   // Longest readable block of text (used to read the full job description).
   function pageText() {
     const main = document.querySelector('main, [role="main"], article, #content, .content, #app') || document.body;
-    // the job title: Workday's posting header, else the first heading that is not the site banner
-    // ("CAREERS AT NVIDIA", "Join our team")
-    const BANNER = /^(careers?|jobs?|join (us|our team)|work (with|at) us|search( for)? jobs)\b|\b(careers?|jobs) (at|with)\b/i;
-    const heads = [
-      document.querySelector('[data-automation-id="jobPostingHeader"]'),
-      ...document.querySelectorAll('h1, h2')
-    ].filter(Boolean).map((e) => textOf(e).trim()).filter((t) => t && t.length < 150 && !BANNER.test(t));
-    return { url: location.href, title: document.title, h1: heads[0] || '', text: textOf(main).slice(0, 20000) };
+    return { url: location.href, title: document.title, h1: textOf(document.querySelector('h1')), text: textOf(main).slice(0, 20000) };
   }
 
-  // Waits while the page shows a file upload in progress ("Uploading…", "Parsing resume…", a busy
-  // spinner, a greyed-out attach button). Resolves to { done, busy } (busy = what it still shows).
-  async function waitUploads(max = 45000) {
-    const BUSY = /\b(uploading|parsing|processing|analy[sz]ing|reading|scanning)\b[^.\n]{0,30}\b(resume|cv|file|document)|\b(resume|cv|file)\b[^.\n]{0,20}\b(uploading|parsing|processing)|^uploading/i;
-    const busyNow = () => {
-      for (const el of deepAll('[aria-busy="true"], [role="progressbar"], [class*="spinner" i], [class*="loading" i], [class*="uploading" i]')) {
-        if (visible(el) && !el.closest('nav, header')) return textOf(el).slice(0, 60) || 'loading';
-      }
-      // an attach button greyed out next to a file input (Lever "ATTACH RESUME/CV" while it uploads)
-      for (const input of deepAll('input[type="file"]')) {
-        const box = input.closest('label, div');
-        const btn = box && [...box.querySelectorAll('button, a, label, span')].find((b) => /attach|upload/i.test(textOf(b)));
-        if (btn && (btn.disabled || btn.getAttribute('aria-disabled') === 'true' || /disabled|loading|uploading/i.test(String(btn.className)))) return textOf(btn);
-      }
-      const line = (document.body.innerText || '').split('\n').map(clean).find((l) => l.length < 80 && BUSY.test(l));
-      return line || '';
+  // Title / company / location of the job on a posting page you linked to directly.
+  // Uses the page's JobPosting data (most job sites publish it), then the ATS's URL and the title.
+  function jobInfo() {
+    const out = { title: '', company: '', location: '', salary: '', remote: false };
+    const postings = [];
+    const walk = (x) => {
+      if (!x || typeof x !== 'object') return;
+      if (Array.isArray(x)) return x.forEach(walk);
+      if (/JobPosting/i.test(String(x['@type']))) postings.push(x);
+      if (x['@graph']) walk(x['@graph']);
     };
-    const end = Date.now() + max;
-    let busy = busyNow();
-    while (busy && Date.now() < end) {
-      await sleep(700);
-      busy = busyNow();
+    for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try { walk(JSON.parse(s.textContent)); } catch { /* bad JSON on the page */ }
     }
-    return { done: !busy, busy };
+    const jp = postings[0];
+    if (jp) {
+      out.title = clean(jp.title);
+      out.company = clean(jp.hiringOrganization?.name || '');
+      const loc = [].concat(jp.jobLocation || [])[0]?.address || {};
+      out.location = [loc.addressLocality, loc.addressRegion, loc.addressCountry?.name || loc.addressCountry].filter((x) => typeof x === 'string' && x).join(', ');
+      out.remote = /TELECOMMUTE/i.test(String(jp.jobLocationType || '')) || /remote/i.test(out.location);
+      const v = jp.baseSalary?.value;
+      if (v && (v.minValue || v.value)) out.salary = `${jp.baseSalary.currency || ''} ${v.minValue || v.value}${v.maxValue ? `-${v.maxValue}` : ''} ${v.unitText || ''}`.trim();
+    }
+    const meta = (n) => document.querySelector(`meta[property="${n}"], meta[name="${n}"]`)?.content || '';
+    const h1 = textOf(document.querySelector('h1'));
+    out.title = out.title || clean(h1 || meta('og:title') || document.title).slice(0, 120);
+    // company from the ATS address: boards.greenhouse.io/acme, jobs.lever.co/acme, jobs.ashbyhq.com/acme, acme.wd5.myworkdayjobs.com
+    const m = /himalayas\.app\/companies\/([^/?#]+)/i.exec(location.href)
+      || /(?:greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|breezy\.hr|recruitee\.com|jobvite\.com)\/([^/?#]+)/i.exec(location.href)
+      || /^https?:\/\/([^.]+)\.(?:wd\d+\.myworkdayjobs|bamboohr|breezy|recruitee|applytojob|jobs\.personio)/i.exec(location.href);
+    const fromUrl = m ? m[1].replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '';
+    const fromTitle = (/ at ([^|–-]+)/i.exec(document.title) || /[|–-]\s*([^|–-]+)$/.exec(document.title) || [])[1] || '';
+    out.company = out.company || clean(meta('og:site_name')) || fromUrl || clean(fromTitle) || location.hostname.replace(/^www\./, '');
+    out.remote = out.remote || /\bremote\b/i.test(`${out.title} ${out.location} ${textOf(document.body).slice(0, 3000)}`);
+    return out;
   }
 
-  window.__abAgent = { snapshot, probeOptions, act, click, acceptCookies, waitStable, captchaSolved, showCaptcha, pageText, waitUploads };
+  window.__abAgent = { snapshot, probeOptions, act, click, acceptCookies, waitStable, captchaSolved, showCaptcha, pageText, jobInfo };
 })();

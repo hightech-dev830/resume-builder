@@ -2,7 +2,7 @@
 
 Same table the Resume Builder web app and Chrome extension use. Each Ashby job with a
 local PDF gets a row:
-  source      = 'ashby'
+  method      = 'P_Auto_Ashby'
   source_url  = the job page URL  (used to find / update the same row next time)
   pdf_path    = absolute path of the PDF on this computer
   resume_dir  = its folder
@@ -15,7 +15,8 @@ from pathlib import Path
 import db
 import supabase_db as supa
 
-SOURCE = "ashby"
+# resumes.method (supabase/migrations/005_resume_method.sql renamed source -> method)
+METHOD = "P_Auto_Ashby"
 
 # local jobs.status -> resumes.bot_status (Chrome extension vocabulary)
 _BOT_STATUS = {
@@ -50,7 +51,7 @@ def _row(job, ai_provider="", ai_model=""):
         "resume_dir": str(pdf.parent) if pdf.name else "",
         "pdf_path": str(pdf) if pdf.name else "",
         "status": _resume_status(job["status"]),
-        "source": SOURCE,
+        "method": METHOD,
         "source_url": job["job_url"] or "",
         "apply_url": job["apply_url"] or "",
         "bot_status": _bot_status(job["status"]),
@@ -68,7 +69,7 @@ def _find_id(job_url, resume_id=None):
     if not job_url:
         return None
     rows = supa.request("GET", "resumes", {
-        "select": "id", "source": f"eq.{SOURCE}", "source_url": f"eq.{job_url}",
+        "select": "id", "method": f"eq.{METHOD}", "source_url": f"eq.{job_url}",
         "order": "id.desc", "limit": "1"}) or []
     return rows[0]["id"] if rows else None
 

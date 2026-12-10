@@ -40,7 +40,7 @@
 <body>
   <header>
     <div class="wrap">
-      <h1>⚡ Auto Bid <small id="ver" style="font-weight:400;font-size:.6em;opacity:.7"></small></h1>
+      <h1>⚡ Auto Bid</h1>
       <nav id="nav">
         <button data-tab="connection" class="active">Connection</button>
         <button data-tab="profile">My info</button>
@@ -69,13 +69,9 @@
         </div>
       </div>
       <div class="card">
-        <h2>Job sites</h2>
-        <p class="hint">The board the bot reads jobs from (you can also switch it in the side panel). Set your filters (role, Remote, Past 24 hours…) on the site itself; the bot also checks remote and posting age. On HiringCafe the bot hovers each job box and clicks <b>Apply Directly</b>.</p>
-        <div class="grid">
-          <label class="wide">Job site<select id="site"></select></label>
-          <label class="wide">Jobright job list URL<input id="listUrl-jobright"></label>
-          <label class="wide">HiringCafe job list URL<input id="listUrl-hiringcafe"></label>
-        </div>
+        <h2>Jobright</h2>
+        <p class="hint">The page the bot reads jobs from. Set your filters (role, Remote, Past 24 hours…) on Jobright itself; the bot also checks remote and posting age.</p>
+        <label>Job list URL<input id="listUrl"></label>
       </div>
     </section>
 
@@ -96,8 +92,8 @@
           <label class="check"><input type="checkbox" id="f-remoteOnly"> Remote jobs only</label>
           <label>Posted within (hours)<input type="number" id="f-maxAgeHours" min="1"></label>
           <label>Max applications per run<input type="number" id="f-maxBids" min="1"></label>
-          <label>Refresh the job list every (minutes)<input type="number" id="f-refreshMin" min="1"></label>
-          <label>Minimum Jobright match % (Jobright only)<input type="number" id="f-minMatch" min="0" max="100"></label>
+          <label>Refresh the Jobright list every (minutes)<input type="number" id="f-refreshMin" min="1"></label>
+          <label>Minimum Jobright match %<input type="number" id="f-minMatch" min="0" max="100"></label>
           <label class="wide">Skip titles containing (comma-separated)<input id="f-titleExclude" placeholder="intern, manager, clearance"></label>
           <label class="wide">Skip companies (comma-separated)<input id="f-companyExclude"></label>
         </div>
@@ -109,11 +105,12 @@
           <label>Pause between bids (seconds)<input type="number" id="b-delaySec" min="0"></label>
           <label>Max pages per application<input type="number" id="b-stepLimit" min="3"></label>
           <label>Wait for you to solve a captcha (minutes)<input type="number" id="b-captchaWaitMin" min="0"></label>
-          <label title="When the application page has not changed for this long (the bot is stuck on it), the job is skipped and the bot goes back to the job board. Waiting for you on a bot check and writing the resume do not count. 0 = never.">Time on a stuck job before skipping it (minutes)<input type="number" id="b-stuckMin" min="0" step="0.5"></label>
           <label class="check"><input type="checkbox" id="b-autoSubmit"> Submit automatically (off = stop at the final step for review)</label>
-          <label class="check"><input type="checkbox" id="b-skipAccounts"> Skip jobs that need an account (sign up / sign in)</label>
-          <label class="wide">Skip job sites whose URL contains (one per line)<textarea id="b-skipUrls" rows="4" placeholder="myworkdayjobs.com&#10;icims.com&#10;careers.example.com/apply"></textarea></label>
-          <label class="check"><input type="checkbox" id="b-generateCover"> Auto generate cover letter</label>
+          <label>Sites that need an account<select id="b-accounts">
+            <option value="try">Try to sign up / sign in; skip the job if it cannot get past</option>
+            <option value="skip">Skip those jobs right away</option>
+          </select></label>
+          <label>Wait for a verification email in Gmail (seconds)<input type="number" id="b-emailWaitSec" min="0"></label>
           <label class="check"><input type="checkbox" id="b-uploadCover"> Attach the cover letter when the form allows it</label>
           <label class="check"><input type="checkbox" id="b-closeTabs"> Close the job tabs after a successful bid</label>
         </div>
@@ -125,7 +122,7 @@
       </div>
       <div class="card">
         <h2>History</h2>
-        <p class="hint">The bot remembers which jobs it already handled (and the server checks Supabase too), so it never applies twice.</p>
+        <p class="hint">The bot remembers which Jobright jobs it already handled (and the server checks Supabase too), so it never applies twice.</p>
         <div class="row"><button id="resetDone">Forget handled jobs</button><span id="doneCount" class="muted"></span></div>
       </div>
       <div class="card">
@@ -133,6 +130,11 @@
         <p class="hint">Standard questions (contact details, work authorization, sponsorship, EEO, "how did you hear") are answered from My info without the AI. Other screening questions the AI answered once are saved here and reused on later applications, so they cost nothing the next time. Job-specific questions ("Why this company?") are never reused.</p>
         <div class="row"><button id="showAnswers">Show saved answers</button><button id="clearAnswers">Clear saved answers</button><span id="answerCount" class="muted"></span></div>
         <div id="answerList" class="muted" style="max-height:260px;overflow:auto;font-size:12px;margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <h2>Learned examples</h2>
+        <p class="hint">The AI reads worked examples before it answers a form: the applications in <code>data/examples.json</code> plus every new question it answered on later forms (kept here, newest first). Download them to check the answers and merge the good ones into <code>data/examples.json</code>.</p>
+        <div class="row"><button id="downloadLearned">Download learned examples (JSON)</button><button id="clearLearned">Clear learned examples</button><span id="learnedCount" class="muted"></span></div>
       </div>
     </section>
 
@@ -146,11 +148,11 @@
         </div>
         <div class="grid" style="margin-top:12px">
           <label class="wide"><span id="keyLabel">API key</span><input id="aiKey" class="secret" autocomplete="off"></label>
-          <label>Model (resume &amp; cover letter)<select id="aiModel"></select></label>
-          <p class="wide hint" style="margin:4px 0 0">Reading application pages (filling the forms) can use a different provider, for example resumes on Claude and forms on OpenAI.</p>
-          <label>Provider for reading application pages<select id="agentProvider"><option value="">Same as above</option><option value="anthropic">Claude</option><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select></label>
-          <label>Model for reading application pages<select id="agentModel"></select></label>
-          <label class="wide hidden" id="agentKeyRow"><span id="agentKeyLabel">API key</span><input id="agentKey" class="secret" autocomplete="off"></label>
+          <label>Main model<select id="aiModel"></select></label>
+          <label>Resume model<select id="resumeModel"></select></label>
+          <label>Cover letter model<select id="coverModel"></select></label>
+          <label>Application pages model (use a small, cheap one)<select id="agentModel"></select></label>
+          <p class="hint wide">Each task can use its own model of this provider. "Same as main" uses the main model. A strong model for the resume, a mid one for the cover letter and a small one for application pages keeps cost low.</p>
         </div>
         <div class="row"><button id="loadModels">Load models</button><span id="aiStatus" class="muted"></span></div>
       </div>

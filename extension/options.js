@@ -1,4 +1,4 @@
-import { getSettings, saveSettings, getProfile, saveProfile, seedProfile, DEFAULT_PROFILE, SECRET_KEYS, rpc, login, SITES } from './lib/config.js';
+import { getSettings, saveSettings, getProfile, saveProfile, seedProfile, DEFAULT_PROFILE, SECRET_KEYS, rpc, login } from './lib/config.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -13,18 +13,15 @@ const PROFILE_LABELS = {
   highest_degree: 'Highest degree', degree_field: 'Field of study', school: 'School', graduation_year: 'Graduation year',
   work_authorized_us: 'Authorized to work in the US', needs_sponsorship: 'Needs visa sponsorship', citizenship: 'Citizenship',
   willing_to_relocate: 'Willing to relocate', remote_preference: 'Work preference',
-  start_date: 'Earliest start date', notice_period: 'Notice period', salary_expectation: 'Salary expectation (general)',
-  salary_annual: 'Expected annual salary', salary_monthly: 'Expected monthly salary', salary_daily: 'Expected daily salary', salary_hourly: 'Expected hourly salary',
+  start_date: 'Earliest start date', notice_period: 'Notice period', salary_expectation: 'Salary expectation',
   gender: 'Gender', pronouns: 'Pronouns', sexual_orientation: 'Sexual orientation', race_ethnicity: 'Race / ethnicity', hispanic_latino: 'Hispanic or Latino', veteran_status: 'Veteran status', disability_status: 'Disability status',
   sms_consent: 'Consent to text messages', how_heard: 'How did you hear about us', licenses_certifications: 'Licenses / certifications',
-  interview_language: 'Preferred programming language (interviews)',
   other_info: 'Anything else the bot should know',
   password: 'Password for job-site accounts', ssn_last4: 'SSN last 4 digits', dob: 'Date of birth (YYYY-MM-DD)'
 };
 
 let server = null; // server settings (AI, prompts, base resume)
-const ai = { provider: 'anthropic', agentProvider: '', keys: {}, models: {}, lists: {} };
-const PROVIDER_LABEL = { anthropic: 'Claude', openai: 'OpenAI', gemini: 'Gemini' };
+const ai = { provider: 'anthropic', keys: {}, models: {}, lists: {} };
 const KEY_FIELD = { anthropic: 'claude_api_key', openai: 'openai_api_key', gemini: 'gemini_api_key' };
 const MODEL_FIELD = { anthropic: 'claude_model', openai: 'openai_model', gemini: 'gemini_model' };
 
@@ -42,15 +39,12 @@ $('#nav').addEventListener('click', (e) => {
 });
 
 // ---------- profile ----------
-// shown as dots on this page; the date of birth stays readable (it is still kept from the AI, see SECRET_KEYS)
-const MASKED = SECRET_KEYS.filter((k) => k !== 'dob');
-
 function renderProfile(p) {
   $('#profileGrid').innerHTML = Object.keys(DEFAULT_PROFILE).map((k) => {
     const wide = k === 'other_info' ? ' class="wide"' : '';
     const input = k === 'other_info'
       ? `<textarea id="p-${k}" rows="3"></textarea>`
-      : `<input id="p-${k}" ${MASKED.includes(k) ? 'type="password" class="secret"' : ''} autocomplete="off">`;
+      : `<input id="p-${k}" ${SECRET_KEYS.includes(k) ? 'type="password" class="secret"' : ''} autocomplete="off">`;
     return `<label${wide}>${PROFILE_LABELS[k] || k}${input}</label>`;
   }).join('');
   for (const k of Object.keys(DEFAULT_PROFILE)) $(`#p-${k}`).value = p[k] ?? '';
@@ -63,19 +57,16 @@ function collectProfile() {
 // ---------- local settings ----------
 function renderSettings(s) {
   $('#serverUrl').value = s.serverUrl;
-  $('#site').innerHTML = Object.entries(SITES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
-  $('#site').value = s.site;
-  for (const k of Object.keys(SITES)) $(`#listUrl-${k}`).value = s.listUrls[k] || SITES[k].listUrl;
+  $('#listUrl').value = s.listUrl;
   for (const [k, v] of Object.entries(s.filters)) {
     const el = $(`#f-${k}`);
     if (el) el.type === 'checkbox' ? (el.checked = !!v) : (el.value = v);
   }
   for (const [k, v] of Object.entries(s.behavior)) {
     const el = $(`#b-${k}`);
-    if (el && el.tagName !== 'SELECT') el.type === 'checkbox' ? (el.checked = !!v) : (el.value = v);
+    if (el && el.id !== 'b-template') el.type === 'checkbox' ? (el.checked = !!v) : (el.value = v);
   }
   $('#b-template').dataset.value = s.behavior.template;
-  syncCoverBoxes();
 }
 
 function collectSettings() {
@@ -84,7 +75,7 @@ function collectSettings() {
     if (!el) return [k, obj[k]];
     return [k, el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value.trim()];
   }));
-  return { serverUrl: $('#serverUrl').value.trim().replace(/\/+$/, ''), site: $('#site').value, listUrls: Object.fromEntries(Object.keys(SITES).map((k) => [k, $(`#listUrl-${k}`).value.trim() || SITES[k].listUrl])), filtersRaw: read('f', current.filters), behaviorRaw: read('b', current.behavior) };
+  return { serverUrl: $('#serverUrl').value.trim().replace(/\/+$/, ''), listUrl: $('#listUrl').value.trim(), filtersRaw: read('f', current.filters), behaviorRaw: read('b', current.behavior) };
 }
 
 let current = null;
@@ -100,7 +91,8 @@ async function loadServer() {
       ai.models[p] = s[MODEL_FIELD[p]] || '';
     }
     ai.agentModel = s.agent_model || '';
-    ai.agentProvider = s.agent_provider || '';
+    ai.resumeModel = s.resume_model || '';
+    ai.coverModel = s.cover_model || '';
     $('#promptResume').value = s.prompt_resume;
     $('#promptCover').value = s.prompt_cover;
     $('#baseResume').value = s.base_resume;
@@ -113,7 +105,7 @@ async function loadServer() {
     renderProvider();
     $('#connStatus').textContent = '✓ Connected';
     $('#connStatus').className = 'ok';
-    if (ai.keys[ai.provider] || ai.keys[ai.agentProvider]) loadModels(true);
+    if (ai.keys[ai.provider]) loadModels(true);
     loadUsage();
   } catch (err) {
     $('#connStatus').textContent = err.message;
@@ -126,13 +118,9 @@ function captureAi() {
   ai.keys[ai.provider] = $('#aiKey').value.trim();
   if ($('#aiModel').value) ai.models[ai.provider] = $('#aiModel').value;
   ai.agentModel = $('#agentModel').value;
-  // the page reader's own provider key (only shown when it differs from the provider above)
-  const ap = ai.agentProvider;
-  if (ap && ap !== ai.provider && !$('#agentKeyRow').classList.contains('hidden')) ai.keys[ap] = $('#agentKey').value.trim();
+  ai.resumeModel = $('#resumeModel').value;
+  ai.coverModel = $('#coverModel').value;
 }
-
-// the provider the page reader actually uses
-const agentProv = () => ai.agentProvider || ai.provider;
 
 function modelOptions(list, currentId, blankLabel) {
   const opts = list ? [...list] : [];
@@ -146,36 +134,22 @@ function renderProvider() {
   $('#aiKey').value = ai.keys[ai.provider] || '';
   const list = ai.lists[ai.provider];
   $('#aiModel').innerHTML = modelOptions(list, ai.models[ai.provider]) || '<option value="">Load models first</option>';
-  // page reader: its own provider, model and (when different from above) API key
-  const ap = agentProv();
-  $('#agentProvider').value = ai.agentProvider;
-  $('#agentModel').innerHTML = modelOptions(ai.lists[ap], ai.agentModel,
-    ap === ai.provider ? 'Same as above' : `${PROVIDER_LABEL[ap]} default (${ai.models[ap] || 'its default model'})`);
-  const ownKey = ap !== ai.provider;
-  $('#agentKeyRow').classList.toggle('hidden', !ownKey);
-  if (ownKey) {
-    $('#agentKeyLabel').textContent = `${PROVIDER_LABEL[ap]} API key (for reading application pages)`;
-    $('#agentKey').value = ai.keys[ap] || '';
-  }
+  $('#agentModel').innerHTML = modelOptions(list, ai.agentModel, 'Same as main');
+  $('#resumeModel').innerHTML = modelOptions(list, ai.resumeModel, 'Same as main');
+  $('#coverModel').innerHTML = modelOptions(list, ai.coverModel, 'Same as main');
 }
 
-// Loads the model lists of the provider above and of the page reader's provider.
 async function loadModels(quiet) {
   captureAi();
-  const provs = [...new Set([ai.provider, agentProv()])].filter((p) => ai.keys[p]);
-  if (!provs.length) return !quiet && ($('#aiStatus').textContent = 'Enter the API key first.');
+  if (!ai.keys[ai.provider]) return !quiet && ($('#aiStatus').textContent = 'Enter the API key first.');
   $('#aiStatus').textContent = 'Loading models…';
-  const done = [];
-  for (const p of provs) {
-    try {
-      ai.lists[p] = await rpc('settings:listModels', { provider: p, apiKey: ai.keys[p] });
-      done.push(`✓ ${PROVIDER_LABEL[p]}: ${ai.lists[p].length} models`);
-    } catch (err) {
-      done.push(`${PROVIDER_LABEL[p]}: ${err.message}`);
-    }
+  try {
+    ai.lists[ai.provider] = await rpc('settings:listModels', { provider: ai.provider, apiKey: ai.keys[ai.provider] });
+    renderProvider();
+    $('#aiStatus').textContent = `✓ ${ai.lists[ai.provider].length} models`;
+  } catch (err) {
+    $('#aiStatus').textContent = err.message;
   }
-  renderProvider();
-  $('#aiStatus').textContent = done.join('  ·  ');
 }
 
 $('#provider').addEventListener('click', (e) => {
@@ -187,17 +161,6 @@ $('#provider').addEventListener('click', (e) => {
   if (ai.keys[ai.provider] && !ai.lists[ai.provider]) loadModels(true);
 });
 $('#loadModels').addEventListener('click', () => loadModels(false));
-$('#agentProvider').addEventListener('change', () => {
-  captureAi();
-  ai.agentProvider = $('#agentProvider').value;
-  ai.agentModel = ''; // a model of the old provider does not apply
-  renderProvider();
-  if (ai.keys[agentProv()] && !ai.lists[agentProv()]) loadModels(true);
-});
-$('#agentKey').addEventListener('change', () => {
-  captureAi();
-  if (ai.keys[agentProv()]) loadModels(true);
-});
 $$('[data-reset]').forEach((b) => b.addEventListener('click', async () => {
   const d = await rpc('settings:defaultPrompts');
   $(b.dataset.reset === 'resume' ? '#promptResume' : '#promptCover').value = d[b.dataset.reset];
@@ -258,7 +221,24 @@ async function showDoneCount() {
   const { done, answers } = await chrome.storage.local.get(['done', 'answers']);
   $('#doneCount').textContent = `${Object.keys(done || {}).length} jobs handled so far`;
   $('#answerCount').textContent = `${Object.keys(answers || {}).length} answers saved`;
+  const { learned } = await chrome.storage.local.get('learned');
+  $('#learnedCount').textContent = `${(learned || []).length} examples learned`;
 }
+
+$('#downloadLearned').addEventListener('click', async () => {
+  const { learned } = await chrome.storage.local.get('learned');
+  const blob = new Blob([JSON.stringify({ learned: learned || [] }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `learned-examples-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+$('#clearLearned').addEventListener('click', async () => {
+  if (!confirm('Forget every learned example? data/examples.json is kept.')) return;
+  await chrome.storage.local.remove('learned');
+  showDoneCount();
+});
 
 const escHtml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 $('#showAnswers').addEventListener('click', async () => {
@@ -280,7 +260,7 @@ $('#saveBtn').addEventListener('click', async () => {
   status('Saving…');
   try {
     const c = collectSettings();
-    current = await saveSettings({ serverUrl: c.serverUrl, site: c.site, listUrls: c.listUrls, filters: c.filtersRaw, behavior: c.behaviorRaw });
+    current = await saveSettings({ serverUrl: c.serverUrl, listUrl: c.listUrl, filters: c.filtersRaw, behavior: c.behaviorRaw });
     await saveProfile(collectProfile());
     if (server) {
       captureAi();
@@ -290,8 +270,9 @@ $('#saveBtn').addEventListener('click', async () => {
         [KEY_FIELD.anthropic]: ai.keys.anthropic || '', [MODEL_FIELD.anthropic]: ai.models.anthropic || '',
         [KEY_FIELD.openai]: ai.keys.openai || '', [MODEL_FIELD.openai]: ai.models.openai || '',
         [KEY_FIELD.gemini]: ai.keys.gemini || '', [MODEL_FIELD.gemini]: ai.models.gemini || '',
-        agent_provider: ai.agentProvider || '',
         agent_model: ai.agentModel || '',
+        resume_model: ai.resumeModel || '',
+        cover_model: ai.coverModel || '',
         prompt_resume: $('#promptResume').value.trim(),
         prompt_cover: $('#promptCover').value.trim(),
         base_resume: $('#baseResume').value,
@@ -317,16 +298,3 @@ $('#saveBtn').addEventListener('click', async () => {
     $('#connStatus').className = 'warn';
   }
 })();
-
-// version label: "1.3.01_R" (manifest version_name)
-{ const m = chrome.runtime.getManifest(); const v = document.querySelector("#ver"); if (v) v.textContent = m.version_name || m.version; }
-
-// "Attach the cover letter" only matters when a cover letter is written
-function syncCoverBoxes() {
-  const gen = $('#b-generateCover');
-  const att = $('#b-uploadCover');
-  if (!gen || !att) return;
-  att.disabled = !gen.checked;
-  att.closest('label').style.opacity = gen.checked ? '' : '.5';
-}
-$('#b-generateCover')?.addEventListener('change', syncCoverBoxes);

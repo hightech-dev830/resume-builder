@@ -14,7 +14,7 @@ jobs.sync_hash is the fingerprint at the last sync, so
   - both changed                  -> keep this computer's job data, and the NEWEST status
                                      (status_at) from either side
 Not synced into autobid_jobs: description_html, raw Ashby field JSON, last_seen_at.
-Resume PDF paths go to the shared `resumes` table (pdf_path / resume_dir, source='ashby').
+Resume PDF paths go to the shared `resumes` table (pdf_path / resume_dir, method='P_Auto_Ashby').
 
 Needs supabase/migrations/005_autobid_jobs.sql run once in the Supabase SQL editor.
 """

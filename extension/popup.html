@@ -5,100 +5,96 @@
   <title>Auto Bid</title>
   <link rel="stylesheet" href="ui.css">
   <style>
-    body { min-width: 320px; }
+    body { min-width: 320px; overflow-x: hidden; }
     header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
     header h1 { font-size: 15px; margin: 0; flex: 1; }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: #9ca3af; }
     .dot.on { background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); }
     .dot.human { background: var(--warn); }
-    main { padding: 12px 14px; display: grid; gap: 10px; }
+    /* minmax(0, 1fr): a long link can never make the panel wider */
+    main { padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    main > * { min-width: 0; }
     .phase { font-weight: 600; }
     .card { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; }
     .card .t { font-weight: 600; }
+    .modes { display: flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+    .modes button { flex: 1; border: 0; border-radius: 0; background: var(--panel); }
+    .modes button.active { background: var(--accent); color: #fff; }
+    .modes button:disabled { opacity: .6; }
+    .job { display: flex; align-items: center; gap: 8px; }
+    .job .info { flex: 1; min-width: 0; }
+    .job .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .jobs { display: grid; gap: 6px; }
     .counts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
     .counts div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px; text-align: center; }
     .counts b { display: block; font-size: 17px; }
     .counts span { font-size: 11px; color: var(--muted); }
-    .counts div[data-status] { cursor: pointer; }
-    .counts div[data-status]:hover { border-color: var(--accent); }
     .actions { display: flex; gap: 8px; }
-    .actions button { flex: 1; }
-    #log { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; height: max(210px, calc(100vh - 340px)); overflow: auto; padding: 6px 8px; font-size: 11.5px; line-height: 1.45; }
-    #log div { border-bottom: 1px dashed var(--line); padding: 2px 0; }
+    .actions button { flex: 3; min-width: 0; }
+    .actions #skipBtn { flex: 1; }
+    #links textarea { width: 100%; min-height: 70px; box-sizing: border-box; font-size: 12px; }
+    .lrow { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+    .lrow input { width: 52px; }
+    #linkList { max-height: 150px; overflow: auto; font-size: 11.5px; margin-top: 6px; }
+    #linkList div { display: flex; gap: 6px; border-bottom: 1px dashed var(--line); padding: 2px 0; min-width: 0; }
+    #linkList .st { width: 64px; flex: none; font-weight: 600; }
+    #linkList .u { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .st.applied { color: var(--accent-dark); } .st.attention { color: var(--warn); } .st.failed { color: #dc2626; }
+    #log { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; height: max(210px, calc(100vh - 520px)); overflow: auto; padding: 6px 8px; font-size: 11.5px; line-height: 1.45; }
+    #log div { border-bottom: 1px dashed var(--line); padding: 2px 0; overflow-wrap: anywhere; }
     #log time { color: var(--muted); margin-right: 5px; }
     footer { display: flex; justify-content: space-between; padding: 0 14px 12px; }
     footer a { color: var(--accent-dark); cursor: pointer; text-decoration: none; font-size: 12px; }
-    .cur-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
-    .cur-row .muted { flex: 1; }
-    #skipBtn { padding: 3px 10px; font-size: 12px; }
     #msg { min-height: 16px; font-size: 12px; }
-    #againBtn { width: 100%; border-color: var(--warn); color: var(--warn); font-weight: 600; }
-    #againBtn:hover:not(:disabled) { background: color-mix(in srgb, var(--warn) 10%, var(--panel)); border-color: var(--warn); }
-    #againBtn small { font-weight: 400; color: var(--muted); }
-    #stopAgainBtn { width: 100%; }
-    #genBtn { width: 100%; border-color: var(--accent); color: var(--accent-dark); font-weight: 600; }
-    #genBtn:disabled { opacity: .7; }
-    #stopAgainBtn small { font-weight: 400; opacity: .85; }
-    .icon-btn { width: 24px; height: 24px; padding: 0; border-radius: 50%; font: italic 700 13px Georgia, serif; line-height: 22px; text-align: center; flex: none; }
-    .icon-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-    #jobInfo { display: grid; gap: 6px; font-size: 12px; max-height: 60vh; overflow: auto; }
-    #jobInfo .hd { display: flex; align-items: center; gap: 8px; }
-    #jobInfo .hd .t { flex: 1; font-size: 13px; }
-    #jobInfo .hd button { padding: 2px 8px; font-size: 12px; }
-    #jobInfo dl { display: grid; grid-template-columns: 92px 1fr; gap: 4px 8px; margin: 0; }
-    #jobInfo dt { color: var(--muted); }
-    #jobInfo dd { margin: 0; word-break: break-word; }
-    #jobInfo dd a { color: var(--accent-dark); }
-    #jobInfo .err { color: var(--err); }
-    #jobInfo .copy { margin-left: 6px; padding: 0 6px; font-size: 11px; }
-    #jobInfo details summary { cursor: pointer; color: var(--muted); }
-    #jobInfo pre { white-space: pre-wrap; font: 11.5px/1.45 inherit; margin: 6px 0 0; max-height: 260px; overflow: auto; background: var(--bg, transparent); }
-    .site-row { display: flex; align-items: center; gap: 8px; }
-    .site-row label { margin: 0; white-space: nowrap; color: var(--text); font-weight: 600; font-size: 13px; }
-    .site-row select { flex: 1; }
   </style>
 </head>
 <body>
   <header>
     <span class="dot" id="dot"></span>
-    <h1>Auto Bid <small id="ver" style="font-weight:400;font-size:.6em;opacity:.7"></small></h1>
+    <h1>Auto Bid</h1>
     <span class="phase" id="phase">Idle</span>
-    <button id="infoBtn" class="icon-btn" title="Details of the current job (resume, links, description…)" aria-label="Job details">i</button>
   </header>
   <main>
-    <div class="site-row" title="The job board the bot reads jobs from">
-      <label for="site">Job site</label>
-      <select id="site"></select>
-    </div>
-    <div id="jobInfo" class="card hidden"></div>
     <div id="signin" class="card warn hidden">Not signed in to Resume Builder. <a id="openOptions2" href="#">Open settings</a></div>
-    <div class="card hidden" id="current">
-      <div class="t" id="curTitle"></div>
-      <div class="cur-row"><div class="muted" id="curMeta"></div><button id="skipBtn" title="Drop this job now and go to the next one">⏭ Skip job</button></div>
+    <div class="modes" id="modes">
+      <button data-mode="jobright">Jobright</button>
+      <button data-mode="links">Job links</button>
     </div>
+
+    <div class="card hidden" id="links">
+      <textarea id="linkInput" placeholder="Paste job links here (one per line, or any text with links). Up to hundreds at once."></textarea>
+      <div class="lrow">
+        <button id="addLinks">Add links</button>
+        <span id="linkCounts" class="muted"></span>
+      </div>
+      <div class="lrow">
+        <button id="retryLinks" title="Put failed and stopped links back in the queue">Retry failed</button>
+        <button id="clearDone" title="Remove finished links from the list">Clear finished</button>
+        <button id="clearAll" title="Remove every link that is not running">Clear all</button>
+      </div>
+      <div id="linkList"></div>
+    </div>
+
+    <div class="jobs" id="jobs"></div>
     <div class="counts">
-      <div data-status="applied" title="Open the history of applied jobs"><b id="cApplied">0</b><span>applied</span></div>
-      <div data-status="attention" title="Open the history of jobs that need you"><b id="cAttention">0</b><span>need you</span></div>
-      <div data-status="failed" title="Open the history of failed jobs"><b id="cFailed">0</b><span>failed</span></div>
-      <div data-status="skipped" title="Open the history of skipped jobs"><b id="cSkipped">0</b><span>skipped</span></div>
+      <div><b id="cApplied">0</b><span>applied</span></div>
+      <div><b id="cAttention">0</b><span>need you</span></div>
+      <div><b id="cFailed">0</b><span>failed</span></div>
+      <div><b id="cSkipped">0</b><span>skipped</span></div>
     </div>
     <div id="usage" class="muted" style="font-size:12px"></div>
     <div class="actions">
+      <button id="skipBtn" title="Drop the job being applied to now and go to the next one" disabled>⏭ Skip</button>
       <button class="primary" id="startBtn">▶ Start bot</button>
-      <button id="fastBtn" title="For volume: wherever the bot would stop and wait for you (bot check, email code, a question it must hand to you…), it skips the job at once and goes on. Nothing is left in &quot;need you&quot;.">⏩ Start (no pauses)</button>
       <button class="danger hidden" id="stopBtn">■ Stop</button>
       <button id="singleBtn" title="Apply to the Jobright job open in this tab">Apply to this job</button>
     </div>
-    <button id="stopAgainBtn" class="danger hidden" title="End &quot;Continue to apply&quot; now; the job stays in &quot;need you&quot; and its tab stays open">■ Stop continuing to apply <small id="stopAgainInfo"></small></button>
-    <button id="genBtn" class="hidden" title="Write the tailored resume and cover letter (PDFs in the bid folder) for the job in this tab. Nothing is filled in or submitted.">✎ Generate resume &amp; cover letter only</button>
-    <button id="againBtn" class="hidden" title="After you fix this &quot;need you&quot; job (bot check, missing answer…), the bot carries on with it on this tab and submits it. Only this one job.">↻ Continue to apply <small id="againInfo"></small></button>
     <div id="msg"></div>
     <div id="log"></div>
   </main>
   <footer>
     <a id="openOptions">⚙ Settings</a>
-    <a id="openBoard">Open Jobright</a>
-    <a id="openHistory">☰ History</a>
+    <a id="openJobright">Open Jobright</a>
     <a id="clearLog">Clear log</a>
   </footer>
   <script type="module" src="popup.js"></script>

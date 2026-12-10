@@ -1,63 +1,29 @@
 // Extension settings, profile and server client. Shared by the service worker, popup and options page.
 
-// Job boards the bot can read jobs from. Each has a content script with the same interface
-// (scrapeList, loadMore, openCard, scrapeDetail, clickApply, confirmApplied); after the
-// "Apply" click the company application is handled the same way for every board.
-export const SITES = {
-  jobright: {
-    label: 'Jobright',
-    howHeard: 'Jobright.ai',
-    listUrl: 'https://jobright.ai/jobs/recommend',
-    host: /^https:\/\/([a-z]+\.)?jobright\.ai\//,
-    isList: (url) => /jobright\.ai\/jobs\/(recommend|search|list)/.test(url),
-    isDetail: (url) => /jobright\.ai\/jobs\/info\//.test(url),
-    script: 'content/jobright.js',
-    ns: '__abJobright',
-    detailPage: true // each job has its own page on the board; "Apply" is clicked there
-  },
-  hiringcafe: {
-    label: 'HiringCafe',
-    howHeard: 'HiringCafe',
-    listUrl: 'https://hiringcafe.com/classic',
-    host: /^https:\/\/([a-z]+\.)?(hiring\.cafe|hiringcafe\.com)\//,
-    // the search page (/, /classic, ?searchState=… with your filters); not a single job's page
-    isList: (url) => /^https:\/\/([a-z]+\.)?(hiring\.cafe|hiringcafe\.com)(\/|$)/.test(url) && !/\/(viewjob|jobs?)\//.test(url.split('?')[0]),
-    pointer: true, // hover and click with a real mouse cursor (the hover buttons and the new tab need it)
-    isDetail: () => false,
-    script: 'content/hiringcafe.js',
-    ns: '__abHiringCafe',
-    detailPage: false // "Apply Directly" is clicked on the card in the list
-  }
-};
-
-export const siteOf = (s) => SITES[s?.site] || SITES.jobright;
-export const listUrlOf = (s) => s?.listUrls?.[s.site] || siteOf(s).listUrl;
-
 export const DEFAULT_SETTINGS = {
   serverUrl: 'http://localhost:3000', // Resume Builder web app (local `npm run dev` or the Vercel URL)
   token: '',
-  site: 'jobright', // key of SITES
-  listUrls: { jobright: SITES.jobright.listUrl, hiringcafe: SITES.hiringcafe.listUrl },
+  listUrl: 'https://jobright.ai/jobs/recommend',
   filters: {
     remoteOnly: true,
     maxAgeHours: 24,       // "today's jobs": posted within the last 24 hours
     maxBids: 25,           // stop after this many submitted applications per run
-    refreshMin: 5,         // reload the job list this often (minutes); the bot waits for new jobs
-    minMatch: 0,           // skip jobs below this Jobright match % (other boards show no match %)
+    refreshMin: 5,         // reload the Jobright list this often (minutes); the bot waits for new jobs
+    minMatch: 0,           // skip jobs below this Jobright match %
     titleExclude: '',      // comma-separated words; skip titles containing any
     companyExclude: ''     // comma-separated company names to skip
   },
   behavior: {
     autoSubmit: true,      // false = stop on the final review/submit step for you to check
-    skipAccounts: false,   // skip jobs whose site wants you to sign up or sign in (off: the bot signs up / signs in)
-    skipUrls: '',          // one per line (or comma-separated): skip jobs whose application URL contains any
+    accounts: 'try',       // sign-up / sign-in walls: 'try' (create the account; skip the job if it cannot get past) or 'skip'
+    workers: 2,            // Job links mode: jobs applied to at the same time (one window each, 1-4)
+    linkDelaySec: 2,       // Job links mode: pause between links in one window
+    emailWaitSec: 120,     // how long to wait for a verification email in Gmail
     template: '',          // '' = the web app's default template
-    generateCover: false,  // write a cover letter for each bid (off: resume only)
     uploadCover: true,
     delaySec: 8,           // pause between bids
     stepLimit: 40,         // max pages per application (Workday-style wizards need ~15)
     captchaWaitMin: 3,     // how long to wait for you to solve a captcha
-    stuckMin: 3,           // skip a job whose application page has not changed for this long (0 = never)
     closeTabs: true        // close the job tabs after a successful bid
   }
 };
@@ -67,50 +33,37 @@ export const DEFAULT_SETTINGS = {
 // this repo is public: they come from profile.local.json (kept out of git) or the options page.
 export const DEFAULT_PROFILE = {
   first_name: 'Kevin', last_name: 'Burgess', full_name: 'Kevin Burgess', preferred_name: 'Kevin',
-  email: 'kevinburgess219000@gmail.com', phone: '310-981-3618', phone_country_code: '+1',
+  email: 'kcburgess11@gmail.com', phone: '310-933-9572', phone_country_code: '+1',
   address_line1: '', city: 'Rancho Palos Verdes', state: 'CA', state_full: 'California', zip: '90275', county: 'Los Angeles', country: 'United States',
   current_location: 'Rancho Palos Verdes, CA, United States',
-  linkedin: 'https://www.linkedin.com/in/kevin-burgess-357505446/', github: 'https://github.com/hightech-dev830', website: 'https://portfolio-kb-219.vercel.app/',
+  linkedin: 'https://www.linkedin.com/in/kevin-burgess-357505446/', github: 'https://github.com/hightech-dev830', website: 'https://portfolio-kg-red.vercel.app/',
   current_title: 'Senior Software Engineer', current_company: '', years_experience: '11',
   highest_degree: "Bachelor's Degree", degree_field: 'Computer Science', school: 'California State University Dominguez Hills', graduation_year: '2014',
-  work_authorized_us: 'Yes, authorized to work for any employer in the US', needs_sponsorship: 'No, now or in the future', citizenship: 'Yes',
+  work_authorized_us: 'Yes, authorized to work for any employer in the US', needs_sponsorship: 'No, now or in the future', citizenship: '',
   willing_to_relocate: 'No', remote_preference: 'Remote',
-  start_date: '2026-12-01 (or immediately if the form asks for availability)', notice_period: 'Available immediately', salary_expectation: '$10,000 / monthly',
-  // typed as plain numbers into "annual / monthly / daily / hourly" pay questions
-  salary_annual: '120000', salary_monthly: '10000', salary_daily: '480', salary_hourly: '60',
+  start_date: '2026-12-01 (or immediately if the form asks for availability)', notice_period: 'Available immediately', salary_expectation: '',
   gender: 'Male (Man)', pronouns: 'He/Him', sexual_orientation: 'Heterosexual', race_ethnicity: 'Asian (Not Hispanic or Latino)', hispanic_latino: 'No',
   veteran_status: 'I am not a protected veteran', disability_status: 'No, I do not have a disability',
-  sms_consent: 'Yes', how_heard: 'Linkedin', licenses_certifications: 'None',
-  interview_language: 'Python', // "preferred programming language for your interviews"
+  sms_consent: 'Yes', how_heard: 'Jobright.ai', licenses_certifications: 'None',
   other_info: "Self-rating / comfort-level questions (for example \"Rate your comfort level translating ambiguous business requirements into technical architecture\", data warehouse architecture): choose \"Comfortable\", not the highest level.\n\"Have you led or owned the design of data models / data warehouse architecture?\": Yes.\nWilling to complete a take-home assignment or interview exercise: Yes.\nDisability questions: No. Sexual orientation: Heterosexual. Gender: Man / Male. Race: Asian.\nFor any other optional question with no answer in this profile, write N/A.",
   // secrets: never sent to the AI, only typed into the page; never in git
   password: '', ssn_last4: '', dob: ''
 };
-
-// filled in when left empty (an empty box in My info means "use the default")
-const DEFAULT_WHEN_EMPTY = ['salary_expectation', 'salary_annual', 'salary_monthly', 'salary_daily', 'salary_hourly', 'work_authorized_us', 'needs_sponsorship', 'citizenship'];
 
 export const SECRET_KEYS = ['password', 'ssn_last4', 'dob'];
 
 export async function getSettings() {
   const { settings } = await chrome.storage.local.get('settings');
   const s = settings || {};
-  // 1.3.01_R: "Skip jobs that need an account" is off by default; turn it off once for saved settings
-  if (s.behavior && !s.defaults1301) {
-    s.behavior.skipAccounts = false;
-    s.defaults1301 = true;
-    await chrome.storage.local.set({ settings: s });
-  }
   // 25 was the old default page limit; multi-step sites (Workday) need more
   if (s.behavior?.stepLimit === 25) s.behavior.stepLimit = DEFAULT_SETTINGS.behavior.stepLimit;
-  // before 1.2.1 there was one list URL (Jobright's)
-  const { listUrl, ...rest } = s;
-  const listUrls = { ...DEFAULT_SETTINGS.listUrls, ...(listUrl ? { jobright: listUrl } : {}), ...(s.listUrls || {}) };
-  if (listUrls.hiringcafe === 'https://hiring.cafe/') listUrls.hiringcafe = SITES.hiringcafe.listUrl; // 1.2.1's default
+  // the old "skip account sites" checkbox became the accounts setting; sign-up is now tried first
+  if (s.behavior && !s.behavior.accounts) {
+    s.behavior.accounts = 'try';
+    delete s.behavior.skipAccounts;
+  }
   return {
-    ...DEFAULT_SETTINGS, ...rest,
-    site: SITES[s.site] ? s.site : DEFAULT_SETTINGS.site,
-    listUrls,
+    ...DEFAULT_SETTINGS, ...s,
     filters: { ...DEFAULT_SETTINGS.filters, ...(s.filters || {}) },
     behavior: { ...DEFAULT_SETTINGS.behavior, ...(s.behavior || {}) }
   };
@@ -118,30 +71,14 @@ export async function getSettings() {
 
 export async function saveSettings(patch) {
   const cur = await getSettings();
-  const next = { ...cur, ...patch, listUrls: { ...cur.listUrls, ...(patch.listUrls || {}) }, filters: { ...cur.filters, ...(patch.filters || {}) }, behavior: { ...cur.behavior, ...(patch.behavior || {}) } };
+  const next = { ...cur, ...patch, filters: { ...cur.filters, ...(patch.filters || {}) }, behavior: { ...cur.behavior, ...(patch.behavior || {}) } };
   await chrome.storage.local.set({ settings: next });
   return next;
 }
 
 export async function getProfile() {
   const { profile } = await chrome.storage.local.get('profile');
-  const p = { ...DEFAULT_PROFILE, ...(profile || {}) };
-  for (const k of DEFAULT_WHEN_EMPTY) if (!String(p[k] || '').trim()) p[k] = DEFAULT_PROFILE[k];
-  // private defaults (street address, SSN last 4, password…) from profile.local.json, kept out of git:
-  // used for any box left empty in My info
-  const local = await localDefaults();
-  for (const [k, v] of Object.entries(local)) if (k !== '_version' && !String(p[k] || '').trim() && v) p[k] = v;
-  return p;
-}
-
-let localCache = null;
-async function localDefaults() {
-  if (!localCache) {
-    localCache = fetch(chrome.runtime.getURL('profile.local.json'))
-      .then((r) => (r.ok ? r.json() : {}))
-      .catch(() => ({})); // no file in this copy (e.g. a fresh clone)
-  }
-  return localCache;
+  return { ...DEFAULT_PROFILE, ...(profile || {}) };
 }
 
 export async function saveProfile(profile) {
