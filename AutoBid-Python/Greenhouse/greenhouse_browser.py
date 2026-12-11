@@ -991,22 +991,42 @@ def url_changed_since(page, before: str) -> bool:
     return _norm_url(page.url or "") != _norm_url(before)
 
 
-def application_confirmed(page, url_before: str | None = None) -> bool:
-    """Success only when the page left the apply URL (URL change /confirmation).
+_FORM_SEL = ("form#application-form, form#application_form, #application-form, #first_name, "
+             "input[name='job_application[first_name]'], #security-input-0")
+_DONE_TEXT = re.compile(
+    r"thank(s| you)( so much)? for (applying|your application|submitting)|"
+    r"application (has been |was )?(successfully )?(submitted|received)|"
+    r"we('ve| have) received your application|submitted successfully", re.I)
 
-    Clicking Submit alone is never enough. Body “thank you” text without a URL
-    change is ignored — leave the tab open for you to finish.
+
+def _form_gone(page) -> bool:
+    """The application form is no longer on the page (and the page has finished loading)."""
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=5000)
+        return page.locator(_FORM_SEL).count() == 0
+    except Exception:
+        return False
+
+
+def application_confirmed(page, url_before: str | None = None) -> bool:
+    """Applied ONLY when Greenhouse confirms it: its /confirmation page, or the form is gone
+    after Submit and the page left the apply URL or says the application was received.
+
+    Clicking Submit is never enough, and neither is a URL change alone: an error, a reload
+    with ?error=… or a redirect back to the form also change the URL. Anything else leaves
+    the job 'needs_you' with its tab open for you to finish.
     """
     url = (page.url or "").lower()
     if "/confirmation" in url:
         return True
+    if has_email_verification(page) or not _form_gone(page):
+        return False                     # still on the form / the email security-code step
     if url_before is not None and url_changed_since(page, url_before):
-        # Left the apply form URL → treat as success (Greenhouse thank-you / next step)
-        # unless we are still on the email OTP step (that is not done yet).
-        if has_email_verification(page):
-            return False
         return True
-    return False
+    try:
+        return bool(_DONE_TEXT.search(page.inner_text("body", timeout=2000)[:5000]))
+    except Exception:
+        return False
 
 
 def wait_after_submit(page, url_before: str, timeout_ms: int = 20_000) -> str:

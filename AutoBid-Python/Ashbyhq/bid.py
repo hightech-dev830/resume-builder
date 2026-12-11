@@ -1,7 +1,8 @@
 """Step 3: apply to jobs in BATCH MODE.
 
-  1. Open up to BATCH_SIZE jobs, one tab each, fill the REQUIRED fields from
-     answer bank (Supabase), click "Submit Application".
+  1. Per job: the AI writes the tailored resume JSON (PDF + Word, saved to the DB), then
+     answers every REQUIRED question from that resume JSON + My profile in one call
+     (no answer bank). Open the job, upload, fill, click "Submit Application".
        - no bot check  -> submitted, tab closed, status 'applied'
        - bot check     -> tab left open, status 'needs_you'
   2. One notification: "N applications are waiting for you". Solve the bot checks
@@ -38,7 +39,9 @@ from config import (APPLY_LIMITS, BATCH_SIZE, BATCH_WAIT_MIN, TAILORED_RESUME,
 from browser import open_browser
 from captcha import detect_captcha, captcha_solved
 from notify import notify
-from resume import make_resume
+from resume import render_resume, resume_for_answers, resume_is_current, write_resume_json
+import ai_answers
+import remote
 import ai_settings
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -72,9 +75,11 @@ def page_says_submission_unavailable(page) -> bool:
 _OUTCOME_JS = r"""() => {
   const text = document.body.innerText || '';
   const form = document.querySelector('#_systemfield_name, .ashby-application-form-field-entry');
+  // Applied ONLY on Ashby's confirmation: its success box, or the form is gone AND the page
+  // says the application was sent. ("Thank you for your interest" is printed on many forms
+  // and job pages - it is not a confirmation; neither is a page without the form.)
   if (document.querySelector('.ashby-application-form-success-container') ||
-      /submitted successfully|thank(s| you)( so much)? for (applying|your (application|interest))|application (was |has been )?(successfully )?(submitted|received|sent)|we('ve| have) received your application|application submitted/i.test(text) ||
-      (!form && !/\/application/.test(location.pathname) && /thank|submitted|success/i.test(text)))
+      (!form && /submitted successfully|thank(s| you)( so much)? for (applying|your application)|application (was |has been )?(successfully )?(submitted|received|sent)|we('ve| have) received your application/i.test(text)))
     return {state: 'success'};
   // Ashby's information box "This job has application limits ..." is shown on many forms
   // all the time - it is NOT an error. Only a message that a limit was REACHED counts.
@@ -156,6 +161,108 @@ def _click_option(page, q, label):
     return True
 
 
+def _place_words(text):
+    return [w for w in re.split(r"[^a-z0-9]+", str(text).lower()) if w]
+
+
+def place_score(option, wanted):
+    """How well a suggestion ("Rancho Palos Verdes, California, United States") matches the
+    wanted place. The city part must match; state / country add to it. 0 = not this place."""
+    from difflib import SequenceMatcher
+    o_parts = [p.strip().lower() for p in str(option).split(",") if p.strip()]
+    w_parts = [p.strip().lower() for p in str(wanted).split(",") if p.strip()]
+    if not o_parts or not w_parts:
+        return 0.0
+    city = SequenceMatcher(None, o_parts[0], w_parts[0]).ratio()
+    if city < 0.85 and not (len(w_parts) == 1 and w_parts[0] in o_parts):
+        return 0.0                       # another city ("Palos Hills" for "Rancho Palos Verdes")
+    rest_o, rest_w = set(_place_words(" ".join(o_parts[1:]))), set(_place_words(" ".join(w_parts[1:])))
+    extra = len(rest_o & rest_w) / len(rest_w) if rest_w else 0.5
+    return city + extra
+
+
+def _settled_options(page, timeout=8.0):
+    """The suggestion texts once Ashby's list stops changing (it searches only after typing
+    pauses, and an older list can still be on screen for a moment). [] if none come."""
+    end, last, same = time.time() + timeout, None, 0
+    while time.time() < end:
+        page.wait_for_timeout(300)
+        try:
+            now = [t.strip() for t in page.locator("[role=listbox] [role=option], [role=option]").all_inner_texts()]
+        except Exception:
+            now = []
+        if now and now == last:
+            same += 1
+            if same >= 2:                # unchanged for ~0.6 s: this list belongs to what we typed
+                return now
+        else:
+            same = 0
+        last = now
+    return last or []
+
+
+def fill_location(page, entry, value):
+    """Ashby's location box is a search over a very large place list, not free text: the answer
+    only counts when one suggestion is picked. Type letter by letter like a person, wait until
+    the suggestions settle, click the one that best matches the whole "City, State, Country",
+    and check that Ashby took it. Raises when no suggestion matches."""
+    wanted = " ".join(str(value or "").split())
+    if not wanted:
+        raise RuntimeError("no location to type")
+    box = entry.locator("input[role=combobox]").first
+    parts = [p.strip() for p in wanted.split(",") if p.strip()]
+    # what to type: the city, then more of the address when the city alone finds nothing good
+    queries = list(dict.fromkeys([parts[0], ", ".join(parts[:2]), wanted]))
+    seen = []
+    for attempt, query in enumerate(queries):
+        box.click()
+        box.press("Control+a")
+        box.press("Backspace")
+        page.wait_for_timeout(200)
+        for ch in query:
+            box.type(ch, delay=0)
+            page.wait_for_timeout(90)
+        options = _settled_options(page)
+        seen = options
+        scored = sorted(((place_score(o, wanted), n, o) for n, o in enumerate(options)), reverse=True)
+        if not scored or scored[0][0] <= 0:
+            continue
+        _score, n, text = scored[0]
+        page.locator("[role=listbox] [role=option], [role=option]").nth(n).click()
+        page.wait_for_timeout(500)
+        got = box.input_value().strip()
+        if got == text and box.get_attribute("aria-expanded") != "true":
+            return text
+        # not taken (list changed under the click): try the same query once more
+        if attempt == len(queries) - 1:
+            break
+    box.press("Escape")
+    raise RuntimeError(f"no suggestion matches {wanted!r}"
+                       + (f" (offered: {'; '.join(seen[:4])})" if seen else " (no suggestions)"))
+
+
+def click_yes_no(page, entry, value):
+    """Ashby's Yes / No buttons are toggles: clicking the one already selected UN-selects it
+    (aria-pressed goes back to "false"). So click only when it is not selected yet, and check
+    that it stays selected. Raises when the answer is not Yes/No or the click does not hold."""
+    want = bank_mod.yes_no(value)
+    if want is None:
+        raise RuntimeError(f"expected Yes/No, got {value!r}")
+    word = "yes" if want else "no"
+    btn = entry.locator(f'button[data-option="{word}"]').first
+    if not btn.count():
+        btn = entry.get_by_role("button", name=word.title(), exact=True).first
+    for _ in range(3):
+        if btn.get_attribute("aria-pressed") == "true":
+            return word.title()
+        btn.scroll_into_view_if_needed(timeout=3000)
+        btn.click()
+        page.wait_for_timeout(300)
+    if btn.get_attribute("aria-pressed") != "true":
+        raise RuntimeError(f"the {word.title()} button does not stay selected")
+    return word.title()
+
+
 def fill_field(page, q, value):
     """Fill one Ashby field. Raises on failure."""
     entry = page.locator(f'[data-field-path="{q["path"]}"]').first
@@ -174,20 +281,15 @@ def fill_field(page, q, value):
         entry.locator("input[type=file]").set_input_files(str(path))
         wait_upload_done(page, entry, path.name)
     elif ftype == "Boolean":
-        entry.get_by_role("button", name="Yes" if value else "No", exact=True).click()
+        click_yes_no(page, entry, value)
     elif ftype == "Location":
-        box = entry.locator("input[role=combobox]").first
-        box.click()
-        box.fill("")
-        box.type(str(value).split(",")[0].strip() if value else "", delay=40)
-        option = page.locator("[role=option]").first
-        option.wait_for(timeout=8000)
-        # prefer the suggestion that matches the full text, else the first one
-        full = page.locator("[role=option]", has_text=str(value)).first
-        (full if full.count() else option).click()
+        fill_location(page, entry, value)
     elif ftype in ("ValueSelect", "MultiValueSelect"):
         for label in _labels_for(q, value):
             if _click_option(page, q, label):
+                continue
+            if bank_mod.yes_no(label) is not None and entry.locator("button[data-option]").count():
+                click_yes_no(page, entry, label)      # a Yes/No choice drawn as two buttons
                 continue
             # long lists are a dropdown (combobox) instead of radios
             box = entry.locator("input[role=combobox], input").first
@@ -197,8 +299,11 @@ def fill_field(page, q, value):
     else:   # String, Email, Phone, LongText, Number, Date, ...
         box = entry.locator("input:not([type=file]):not([type=checkbox]), textarea").first
         text = str(value)
-        if ftype == "Phone" or (box.get_attribute("type") or "") == "tel":
+        kind = box.get_attribute("type") or ""
+        if ftype == "Phone" or kind == "tel":
             text = phone_format(text)
+        elif kind == "number":
+            text = number_text(text)
         box.fill(text)
 
 
@@ -244,6 +349,18 @@ def wait_page_idle(page, timeout=60):
         page.wait_for_timeout(500)
 
 
+def number_text(text):
+    """What an input[type=number] accepts: the first number in the text
+    ("$120k - $150k" -> "120000", "150,000 USD" -> "150000"); "" when there is none."""
+    m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(k\b)?", str(text), re.I)
+    if not m:
+        return ""
+    num = float(m.group(1).replace(",", ""))
+    if m.group(2):
+        num *= 1000
+    return str(int(num)) if num == int(num) else str(num)
+
+
 def phone_format(raw):
     """US numbers in the full international form (Ashby's example is "1-415-555-1234"):
     "3109813618" / "(310) 981-3618" -> "+1 310-981-3618". Other numbers are left as they are."""
@@ -256,13 +373,23 @@ def phone_format(raw):
 
 
 def fill_form(page, items):
+    """Fill every answered field. Returns the problems that stop the job (the resume upload).
+    Any other field that could not be filled is emptied again, so fill_gaps() asks the AI
+    about it right before Submit (with the choices the live form shows)."""
     problems = []
     for item in items:
         q = item["q"]
+        if bank_mod._is_empty(item["value"]):
+            continue        # no answer yet: fill_gaps() asks the AI again right before Submit
         try:
             fill_field(page, q, item["value"])
         except Exception as e:
-            problems.append(f"{q['title'][:60]}: {str(e).splitlines()[0][:120]}")
+            why = f"{q['title'][:60]}: {str(e).splitlines()[0][:120]}"
+            if q["type"] == "File":
+                problems.append(why)
+                continue
+            print(f"    ! {why} - the AI answers it again before Submit")
+            item.update(value=None, missing=True, error=None)
     return problems
 
 
@@ -416,7 +543,10 @@ def selected_companies():
 def pick_jobs(conn, bank, only_jobs=None, companies=None):
     """Jobs whose required questions can all be answered right now.
     only_jobs: list of job ids (the jobs selected in the app) - each skipped one is explained."""
-    sql = "SELECT * FROM jobs WHERE is_active=1 AND relevant=1 AND status IN ('ready','needs_you')"
+    # not finished yet = ready / needs_you; a job you pick by hand is also tried again after
+    # it failed (e.g. a field that could not be filled last time)
+    statuses = "'ready','needs_you','failed'" if only_jobs else "'ready','needs_you'"
+    sql = f"SELECT * FROM jobs WHERE is_active=1 AND relevant=1 AND status IN ({statuses})"
     params = []
     if only_jobs:
         sql += f" AND id IN ({','.join('?' * len(only_jobs))})"
@@ -435,13 +565,19 @@ def pick_jobs(conn, bank, only_jobs=None, companies=None):
 
     ready, waiting_ai, blocked = [], 0, 0
     for job in rows:
+        why = remote.job_reason(job)
+        if why:      # remote jobs only
+            if only_jobs:
+                print(f"  skip {job['title']}: not remote ({why})")
+            continue
         items = bank_mod.resolve_job(conn, job["id"], bank)
         missing = bank_mod.blocking(items)
         if not missing:
             ready.append((job, items))
             continue
-        # only text/essay questions missing -> the AI writes them in prepare(); still bid
-        if all(bank_mod.ai_writable(i) for i in missing):
+        # only questions the AI answers are missing (text, essays, choices) -> answered in
+        # prepare() from the tailored resume; still bid. Missing PROFILE fields (name, email) block.
+        if all(ai_answerable(i) for i in missing):
             waiting_ai += 1
             ready.append((job, items))
             continue
@@ -449,29 +585,60 @@ def pick_jobs(conn, bank, only_jobs=None, companies=None):
         if only_jobs:
             print(f"  skip {job['title']}: " + "; ".join(
                 f"{i['q']['title'][:50]} ({i['error'] or 'no answer'})" for i in missing[:4]
-                if not bank_mod.ai_writable(i)))
+                if not ai_answerable(i)))
     return ready, waiting_ai, blocked
 
 
 BLOCKS_FILE = Path(__file__).resolve().parent / "data" / "org_blocks.json"
 
 
-def load_blocks():
-    """{org: {"until": ISO date, "why": text}} - companies that told us their limit is reached."""
+def _profile_email():
+    try:
+        import autobid_qbank as qbank
+        return str(qbank.fetch_profile().get("email") or "").strip().lower()
+    except Exception:
+        return ""
+
+
+def _read_blocks():
+    """The whole file: {"<org>|<email>": {"org", "email", "until", "why"}}.
+    Old entries ({org: {"until", "why"}}) were made with the email in My profile then: they
+    get it stamped once."""
     try:
         data = json.loads(BLOCKS_FILE.read_text(encoding="utf-8"))
     except Exception:
         return {}
+    if any("email" not in b for b in data.values()):
+        email = _profile_email()
+        data = {(f"{b.get('org', k)}|{b.get('email', email)}"): {
+                    **b, "org": b.get("org", k), "email": b.get("email", email)}
+                for k, b in data.items()}
+        _write_blocks(data)
+    return data
+
+
+def _write_blocks(data):
+    BLOCKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    BLOCKS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def load_blocks():
+    """{org: {"until": ISO date, "why": text}} - companies that told the CURRENT applicant (the
+    email in My profile) that the application limit is reached. A company's limit counts per
+    applicant: after you change the email in My profile, the old blocks no longer apply."""
+    email = _profile_email()
     now = datetime.now().isoformat()
-    return {o: b for o, b in data.items() if b.get("until", "") > now}
+    return {b["org"]: b for b in _read_blocks().values()
+            if b.get("until", "") > now and b.get("email", "") == email}
 
 
 def block_org(org, days, why):
-    blocks = load_blocks()
-    blocks[org] = {"until": (datetime.now() + timedelta(days=days)).isoformat(timespec="minutes"),
-                   "why": " ".join(why.split())[:200]}
-    BLOCKS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    BLOCKS_FILE.write_text(json.dumps(blocks, indent=2), encoding="utf-8")
+    data = {k: b for k, b in _read_blocks().items() if b.get("until", "") > datetime.now().isoformat()}
+    email = _profile_email()
+    data[f"{org}|{email}"] = {"org": org, "email": email,
+                              "until": (datetime.now() + timedelta(days=days)).isoformat(timespec="minutes"),
+                              "why": " ".join(why.split())[:200]}
+    _write_blocks(data)
 
 
 def within_limit(conn, org, planned):
@@ -486,88 +653,249 @@ def within_limit(conn, org, planned):
 
 # ---------------------------------------------------------------- main loop
 
-def tailored_resume(conn, ai, job):
-    """The job's tailored resume PDF: made once, reused on a retry."""
+def reusable_resume(job):
+    """The resume PDF made earlier for this job (a retry), or None when there is none or it
+    shows another name / email / phone than My profile now."""
     if job["resume_path"] and Path(job["resume_path"]).is_file():
-        print(f"    resume: reusing {job['resume_path']}")
-        return job["resume_path"]
-    print(f"    writing tailored resume with {ai.provider} ...")
+        if resume_is_current(job["resume_path"]):
+            print(f"    resume: reusing {job['resume_path']}")
+            return job["resume_path"]
+        print("    resume: made before My profile changed (other name / email / phone) - writing it again")
+    return None
+
+
+def save_resume(conn, ai, job, written):
+    """Render the resume JSON the AI wrote as PDF + Word and save it (local DB + Supabase)."""
     started = time.time()
-    pdf = make_resume(ai, db.job_for_ai(job), source="ashby")
+    pdf = render_resume(ai, db.job_for_ai(job), written, source="ashby")
     model = (getattr(ai, "last_model", None) or ai.model or "")
     db.set_resume(conn, job["id"], pdf, ai_provider=ai.provider, ai_model=model)
-    print(f"    resume ready in {time.time() - started:.0f}s: {pdf}")
+    print(f"    resume PDF + Word ready in {time.time() - started:.0f}s: {pdf}")
     return pdf
 
 
-def write_essays(ai, job, items):
-    """Fill missing String / LongText answers with one AI call per job. Mutates items in place.
-    Answers are per job (not saved to the answer bank). Raises on AI failure."""
-    todo = [i for i in items if bank_mod.ai_writable(i)]
+def tailored_resume(conn, ai, job):
+    """The job's tailored resume PDF: made once, reused on a retry."""
+    pdf = reusable_resume(job)
+    if pdf:
+        return pdf
+    print(f"    writing tailored resume with {ai.provider} ...")
+    return save_resume(conn, ai, job, write_resume_json(ai, db.job_for_ai(job)))
+
+
+def _qv(q, key, default=None):
+    """q[key] for a sqlite3.Row or a dict (None when the column is missing)."""
+    try:
+        v = q[key]
+    except (KeyError, IndexError):
+        return default
+    return default if v is None else v
+
+
+def ai_field(q, required=True):
+    """An Ashby question -> the field shape common/ai_answers.py asks the AI about."""
+    qtype = _qv(q, "type", "String")
+    options = [str(o.get("label") or o.get("value") or "") for o in json.loads(_qv(q, "options") or "[]")]
+    kind = {"Boolean": "radio", "ValueSelect": "select", "MultiValueSelect": "checkbox",
+            "LongText": "textarea", "Location": "combobox"}.get(qtype, "text")
+    hint = (_qv(q, "description", "") or "").strip()
+    if qtype == "Boolean":
+        options = ["Yes", "No"]
+    elif qtype == "Number":
+        hint = (hint + " | " if hint else "") + "a plain number only, e.g. 150000"
+    elif qtype == "Date":
+        hint = (hint + " | " if hint else "") + "a date as YYYY-MM-DD"
+    elif qtype == "Location":
+        hint = (hint + " | " if hint else "") + "City, State, Country"
+    elif qtype == "String":
+        hint = (hint + " | " if hint else "") + "1-2 short sentences or a phrase"
+    elif qtype == "LongText":
+        hint = (hint + " | " if hint else "") + "a short answer, about 80-180 words, first person"
+    return {"label": _qv(q, "title", "") or _qv(q, "path", ""), "kind": kind, "options": options,
+            "required": bool(required), "single": qtype == "MultiValueSelect" and len(options) == 1,
+            "hint": hint}
+
+
+def ai_value(q, val):
+    """A checked AI answer -> (Ashby form value, error)."""
+    qtype = _qv(q, "type", "String")
+    if qtype == "MultiValueSelect" and not isinstance(val, list):
+        options = [o.get("label") for o in json.loads(_qv(q, "options") or "[]")]
+        val = options[:1] if len(options) == 1 and str(val).lower() == "yes" else [val]
+    if qtype == "Number":
+        num = number_text(val)
+        return (num, None) if num else (None, f"{val!r} is not a number")
+    if qtype in ("Boolean", "ValueSelect", "MultiValueSelect"):
+        return bank_mod.to_form_value(q, val)
+    return str(val), None
+
+
+def _resume_pdf(job, items):
+    for i in items:
+        v = i.get("value")
+        if isinstance(v, str) and v.lower().endswith(".pdf"):
+            return v
+    return _qv(job, "resume_path")
+
+
+def ask_ai(ai, job, pairs, items, bank, pdf, thread=False, resume_data=None):
+    """Ask the AI about [(q, required)] in one call. Returns ({index: form value}, [problem]).
+    thread / resume_data: see ai_answers.ask (same chat thread as the resume)."""
+    fields = [ai_field(q, req) for q, req in pairs]
+    answers, missing = ai_answers.ask(
+        ai, fields, db.job_for_ai(job), bank=bank, pdf=pdf, site="Ashby",
+        known=ai_answers.known_answers(items, lambda it: _qv(it["q"], "title")),
+        thread=thread, resume_data=resume_data)
+    out, problems = {}, list(missing)
+    for n, val in answers.items():
+        q = pairs[n][0]
+        v, err = ai_value(q, val)
+        if err:
+            if pairs[n][1]:
+                problems.append(f"{fields[n]['label'][:50]} ({err})")
+        else:
+            out[n] = v
+    return out, problems
+
+
+def ai_answerable(item):
+    """A required question the AI answers for this job (every question that is not a
+    My profile field; see answers.ai_writable)."""
+    return bank_mod.ai_writable(item)
+
+
+def write_answers(ai, job, items, bank=None, pdf=None, thread=False, resume_data=None):
+    """Step 2 of a bid, right after the tailored resume: ONE AI call answers every question
+    that is not a My profile field, from the Question prompt (Resume tab), My profile, the
+    tailored resume.json written for this job, the job description and the questions with
+    their options. Mutates items. No answer bank: the answers are written for this job.
+    A question the AI cannot answer stays empty: the check before Submit asks again.
+    Raises when the AI call itself fails."""
+    todo = [i for i in items if ai_answerable(i)]
     if not todo:
+        if thread and ai is not None:
+            ai.finish_web_chat()     # nothing to ask: close the resume's chat thread
         return
     if ai is None:
-        raise RuntimeError("AI is not set up, but this job needs essays written")
-    print(f"    writing {len(todo)} text/essay answer(s) with {ai.provider} ...")
-    started = time.time()
-    job_info = db.job_for_ai(job)
-    try:
-        from resume import settings as resume_settings, job_block
-        profile = json.dumps(resume_settings()["base"], indent=2, ensure_ascii=False)
-        job_txt = job_block(job_info)
-    except Exception:
-        profile = json.dumps({k: v for k, v in (job_info or {}).items() if k != "jd"},
-                             ensure_ascii=False)
-        job_txt = f"Role: {job_info.get('role')}\nCompany: {job_info.get('company')}\n" \
-                  f"<job_description>\n{(job_info.get('jd') or '')[:6000]}\n</job_description>"
-
-    # Web chat models (DeepSeek/ChatGPT) choke on huge profiles; keep essays focused
-    try:
-        from web_ai import PROVIDERS
-        if ai.provider in PROVIDERS and len(profile) > 12000:
-            profile = profile[:12000] + "\n…[profile truncated]"
-        if ai.provider in PROVIDERS and len(job_txt) > 7000:
-            job_txt = job_txt[:7000] + "\n…[job truncated]"
-    except Exception:
-        pass
-
-    q_lines = []
-    keys = [str(n) for n in range(len(todo))]
+        raise RuntimeError("AI is not set up, but this job has questions the AI must answer")
+    got, problems = ask_ai(ai, job, [(i["q"], True) for i in todo], items, bank, pdf,
+                           thread=thread, resume_data=resume_data)
     for n, item in enumerate(todo):
-        q = item["q"]                       # sqlite3.Row (no .get)
-        tip = "1-2 short sentences or a phrase" if q["type"] == "String" else \
-              "a short essay, about 80-180 words, first person"
-        desc = (q["description"] or "").strip()
-        note = f"\n   hint under the question: {desc}" if desc else ""
-        q_lines.append(f'{n}. key="{n}" [{q["type"]}] {q["title"]}{note}\n   write: {tip}')
+        if n in got:
+            item.update(value=got[n], missing=False, error=None, source=f"AI ({ai.provider})")
+        else:
+            item.update(value=None, missing=True, error=None)
+    for p in problems:
+        print(f"    ! AI: {p} - asked again before Submit")
 
-    example = "{" + ", ".join(f'"{k}": "your answer for question {k}"' for k in keys) + "}"
-    prompt = (
-        "You are filling a job application form for the candidate below. Write truthful, "
-        "specific answers that fit THIS job. Do not invent employers, degrees, dates, URLs or "
-        "contact details that are not in the profile; for LinkedIn/GitHub/website/phone/email "
-        "questions use the profile values (or say you prefer not to share if they are empty). "
-        "Do not refuse; answer every question.\n\n"
-        f"<candidate_profile>\n{profile}\n</candidate_profile>\n\n"
-        f"{job_txt}\n\n"
-        "<questions>\n" + "\n".join(q_lines) + "\n</questions>\n\n"
-        "Reply with ONLY one JSON object inside a ```json code block.\n"
-        f"Required keys (strings): {', '.join(keys)}\n"
-        f"Exact shape:\n{example}\n"
-        "Do not use an array. Do not nest objects. Do not use question titles as keys. "
-        "No text before or after the JSON."
-    )
-    data = ai.ask_json(prompt, required_keys=keys)
-    for n, item in enumerate(todo):
-        text = data.get(str(n))
-        if not isinstance(text, str) or not text.strip():
-            raise RuntimeError(f"AI returned no answer for: {item['q']['title'][:60]}")
-        item["value"] = text.strip()
-        item["missing"] = False
-        item["source"] = f"AI ({ai.provider})"
-        print(f"      · {item['q']['title'][:55]}: {text.strip()[:70].replace(chr(10), ' ')}"
-              + ("…" if len(text.strip()) > 70 else ""))
-    print(f"    essays ready in {time.time() - started:.0f}s")
+
+# required fields on the live form that are still empty (Ashby wraps each in [data-field-path])
+_GAPS_JS = r"""(filled) => {
+  const skip = new Set(filled);
+  const out = [];
+  for (const el of document.querySelectorAll('[data-field-path]')) {
+    const path = el.getAttribute('data-field-path');
+    if (!path || skip.has(path) || path.startsWith('_systemfield_resume')) continue;
+    const labelEl = el.querySelector('label, [class*="question-title" i]');
+    let label = (labelEl ? labelEl.innerText : (el.innerText || '').split('\n')[0]) || '';
+    const required = /required/i.test(labelEl ? String(labelEl.className) : '') || /\*\s*$/.test(label)
+      || !!el.querySelector('[required], [aria-required="true"]');
+    label = label.replace(/\s*\*\s*$/, '').trim();
+    const ticks = [...el.querySelectorAll('input[type=radio], input[type=checkbox]')];
+    const optionOf = i => ((document.querySelector(`label[for="${CSS.escape(i.id)}"]`) || {}).innerText || '').trim();
+    const yesNo = [...el.querySelectorAll('button')].filter(b => /^(yes|no)$/i.test(b.innerText.trim()));
+    const combo = el.querySelector('input[role=combobox]');
+    const area = el.querySelector('textarea');
+    const box = el.querySelector('input:not([type=file]):not([type=radio]):not([type=checkbox]):not([type=hidden])');
+    let kind, empty;
+    if (el.querySelector('input[type=file]')) continue;
+    if (yesNo.length >= 2) {
+      kind = 'yesno';
+      empty = !yesNo.some(b => b.getAttribute('aria-pressed') === 'true' || /active|selected|checked/i.test(String(b.className)));
+    } else if (ticks.length) {
+      kind = ticks[0].type === 'radio' ? 'choice' : 'multi';
+      empty = !ticks.some(i => i.checked);
+    } else if (combo) { kind = 'combo'; empty = !combo.value.trim(); }
+    else if (area) { kind = 'long'; empty = !area.value.trim(); }
+    else if (box) { kind = box.type === 'number' ? 'number' : box.type === 'date' ? 'date' : 'text'; empty = !box.value.trim(); }
+    else continue;
+    out.push({path, label, required, kind, empty, options: ticks.map(optionOf).filter(Boolean)});
+  }
+  return out;
+}"""
+
+_LIVE_TYPE = {"yesno": "Boolean", "choice": "ValueSelect", "multi": "MultiValueSelect",
+              "combo": "Location", "long": "LongText", "number": "Number", "date": "Date"}
+
+
+def _norm_title(t):
+    return re.sub(r"[^a-z0-9]+", " ", str(t or "").lower()).strip()
+
+
+def fill_gaps(page, conn, ai, job, items, bank, pdf, titles=None):
+    """Right before Submit: every required question still unanswered (or the ones the site
+    named in "Missing entry for required field: X") goes to the AI again, with the tailored
+    resume.json, and is filled. Returns the problems left (empty list = ready to submit)."""
+    filled = [_qv(i["q"], "path") for i in items if not bank_mod._is_empty(i.get("value"))]
+    try:
+        live = page.evaluate(_GAPS_JS, [] if titles else filled)
+    except Exception as e:
+        live = []
+        print(f"    ! could not scan the form for empty fields: {str(e).splitlines()[0][:120]}")
+    rows = {r["path"]: r for r in conn.execute("SELECT * FROM questions WHERE job_id=?", (job["id"],))}
+    by_title = {_norm_title(r["title"]): r for r in rows.values()}
+    want = [_norm_title(t) for t in titles or []]
+
+    def named(label):
+        n = _norm_title(label)
+        return any(n and (n == w or n.startswith(w[:40]) or w.startswith(n[:40])) for w in want)
+
+    pairs, seen = [], set()
+    for it in items:            # questions we know of that are still unanswered
+        q = it["q"]
+        if bank_mod._is_empty(it.get("value")) and (not titles or named(q["title"])):
+            pairs.append((q, True))
+            seen.add(q["path"])
+    for f in live:              # what the page itself shows as empty / names as missing
+        if f["path"] in seen or (titles and not named(f["label"])) or \
+                (not titles and not (f["required"] and f["empty"])):
+            continue
+        q = rows.get(f["path"])
+        if q is None:
+            q = {"id": None, "path": f["path"], "title": f["label"], "type": _LIVE_TYPE.get(f["kind"], "String"),
+                 "description": "", "options": json.dumps([{"label": o, "value": o} for o in f["options"]])}
+        pairs.append((q, True))
+        seen.add(f["path"])
+    for t in titles or []:      # named by the error but not found on the page
+        r = by_title.get(_norm_title(t))
+        if r is not None and r["path"] not in seen:
+            pairs.append((r, True))
+            seen.add(r["path"])
+    if not pairs:
+        return [f"{t[:50]} (not found on the form)" for t in titles or []]
+    print(f"    {len(pairs)} required question(s) still unanswered before Submit: "
+          + "; ".join(_qv(q, "title", "")[:40] for q, _ in pairs[:5]))
+    if ai is None:
+        return [f"{_qv(q, 'title', '')[:50]} (no answer, no AI set up)" for q, _ in pairs]
+    try:
+        got, problems = ask_ai(ai, job, pairs, items, bank, pdf)
+    except Exception as e:
+        return [f"AI did not answer: {str(e).splitlines()[0][:200]}"]
+    for n, (q, _) in enumerate(pairs):
+        if n not in got:
+            continue
+        try:
+            fill_field(page, q, got[n])
+        except Exception as e:
+            problems.append(f"{_qv(q, 'title', '')[:50]}: {str(e).splitlines()[0][:120]}")
+            continue
+        if _qv(q, "id"):
+            db.save_answer(conn, q["id"], got[n])
+        for it in items:
+            if it["q"] is q:
+                it.update(value=got[n], missing=False, error=None, source=f"AI ({ai.provider})")
+    conn.commit()
+    return problems
 
 
 def handle_error(conn, job, page, msg):
@@ -593,39 +921,63 @@ def handle_error(conn, job, page, msg):
         banner(page, "the site's bot check refused the submit - press Submit yourself",
                msg + "\nIf it goes through, the bot marks it applied and closes the tab.", "#b35900")
         return page, "retry"
-    db.set_status(conn, job["id"], "failed", msg)
+    db.set_status(conn, job["id"], "needs_you", msg)
     print(f"    FAILED - the page says: {msg}")
     banner(page, "NOT applied - the page shows an error", msg)
     return page, "failed"
 
 
-def prepare(ctx, conn, ai, job, items, dry_run):
-    """(Resume) + (Essays) + open + fill + submit one job. Returns (page, state).
-
-    Resume runs first so a ChatGPT essay capture failure still leaves a PDF on the job
-    (Jobs board '✓ ready' / Make resume no longer stuck on 'not made yet').
+def prepare(ctx, conn, ai, job, items, dry_run, bank=None):
+    """One bid. Returns (page, state).
+      1. AI chat: the tailored resume JSON
+      2. AI, SAME chat thread: the answers to every non-profile question, from that resume
+         (+ Question prompt, My profile, the questions)
+      3. bot: the resume JSON -> PDF + Word, saved to the DB
+      4. open the job page, upload the resume, fill the answers
+      5. a required field still empty -> the AI again (resume JSON + those questions), then Submit
+    An answer failure still leaves the resume PDF on the job.
     """
     print(f"\n- {job['title']}  ({job['id']})")
-    for item in items:
-        if item["value"] == bank_mod.TAILORED_PLACEHOLDER:
-            try:
-                item["value"] = tailored_resume(conn, ai, job)
-            except Exception as e:
-                # an AI problem is not the job's fault: it stays 'ready' and is tried again
-                msg = f"resume not written: {str(e).splitlines()[0][:200]}"
-                print(f"    ! {msg} (job stays ready)")
-                conn.execute("UPDATE jobs SET note=? WHERE id=?", (msg, job["id"]))
-                conn.commit()
-                return None, "skipped"
-    try:
-        write_essays(ai, job, items)
-    except Exception as e:
+
+    def not_now(msg):
         # an AI problem is not the job's fault: it stays 'ready' and is tried again
-        msg = f"essays not written: {str(e).splitlines()[0][:200]}"
         print(f"    ! {msg} (job stays ready)")
         conn.execute("UPDATE jobs SET note=? WHERE id=?", (msg, job["id"]))
         conn.commit()
         return None, "skipped"
+
+    if bank is None:
+        bank = bank_mod.load_bank()
+    needs_resume = any(i["value"] == bank_mod.TAILORED_PLACEHOLDER for i in items)
+    pdf = reusable_resume(job) if needs_resume else _resume_pdf(job, items)
+    written = None
+    if needs_resume and not pdf:
+        print(f"    writing tailored resume JSON with {ai.provider} ...")
+        started = time.time()
+        try:
+            written = write_resume_json(ai, db.job_for_ai(job), keep_chat=True)
+        except Exception as e:
+            return not_now(f"resume not written: {str(e).splitlines()[0][:200]}")
+        print(f"    resume JSON written in {time.time() - started:.0f}s")
+    answer_error = None
+    try:
+        write_answers(ai, job, items, bank, pdf, thread=written is not None,
+                      resume_data=resume_for_answers(written) if written else None)
+    except Exception as e:
+        answer_error = e
+    finally:
+        if written is not None:
+            ai.finish_web_chat()     # the resume + answers thread is done (no-op if closed)
+    if written is not None:
+        try:
+            pdf = save_resume(conn, ai, job, written)
+        except Exception as e:
+            return not_now(f"resume PDF not made: {str(e).splitlines()[0][:200]}")
+    for item in items:
+        if item["value"] == bank_mod.TAILORED_PLACEHOLDER:
+            item["value"] = pdf
+    if answer_error is not None:
+        return not_now(f"answers not written: {str(answer_error).splitlines()[0][:200]}")
     page = ctx.new_page()
     page.goto(job["apply_url"], wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(600)
@@ -656,7 +1008,7 @@ def prepare(ctx, conn, ai, job, items, dry_run):
             return None, "skipped"
         note = "form did not load (no application fields)"
         print(f"    failed: {note}")
-        db.set_status(conn, job["id"], "failed", note)
+        db.set_status(conn, job["id"], "needs_you", note)
         banner(page, "NOT applied - form did not load", note)
         return page, "failed"
     page.wait_for_timeout(800)
@@ -669,10 +1021,25 @@ def prepare(ctx, conn, ai, job, items, dry_run):
         if dry_run:   # a test run never changes the job's status
             print("    dry run: some fields could not be filled (tab left open)")
             return page, "dry"
-        db.set_status(conn, job["id"], "failed", "fill: " + " | ".join(problems)[:500])
-        return page, "failed"
+        # not finished, not the job's fault: kept open for you, tried again next run
+        db.set_status(conn, job["id"], "needs_you", "fill: " + " | ".join(problems)[:500])
+        return page, "incomplete"
+    # before Submit: every required question still unanswered goes to the AI again
+    gaps = fill_gaps(page, conn, ai, job, items, bank, pdf)
+    if gaps:
+        for p in gaps:
+            print(f"    ! {p}")
+        banner(page, "questions without an answer - NOT submitted",
+               "\n".join(gaps)[:600] + "\nAnswer them and press Submit yourself.",
+               "#b35900")
+        if dry_run:
+            print("    dry run: some questions have no answer (tab left open)")
+            return page, "dry"
+        db.set_status(conn, job["id"], "needs_you", "no answer: " + " | ".join(gaps)[:500])
+        return page, "incomplete"
     for i in items:
-        db.save_answer(conn, i["q"]["id"], i["value"])
+        if not bank_mod._is_empty(i["value"]):
+            db.save_answer(conn, i["q"]["id"], i["value"])
     conn.commit()
     print(f"    filled {len(items)} required fields")
 
@@ -682,6 +1049,20 @@ def prepare(ctx, conn, ai, job, items, dry_run):
         return page, "dry"
 
     res = submit(page)
+    missing = ai_answers.missing_entries(res.get("message")) if res["state"] == "error" else []
+    if missing:
+        # "Your form needs corrections - Missing entry for required field: X": ask the AI, submit again
+        print(f"    Ashby says these are missing: {'; '.join(m[:50] for m in missing[:5])}")
+        gaps = fill_gaps(page, conn, ai, job, items, bank, pdf, titles=missing)
+        if gaps:
+            for p in gaps:
+                print(f"    ! {p}")
+            banner(page, "questions without an answer - NOT submitted",
+                   "\n".join(gaps)[:600] + "\nAnswer them and press Submit yourself.",
+                   "#b35900")
+            db.set_status(conn, job["id"], "needs_you", "no answer: " + " | ".join(gaps)[:500])
+            return page, "incomplete"
+        res = submit(page)
     if res["state"] == "success":
         db.set_status(conn, job["id"], "applied")
         print("    APPLIED")
@@ -701,6 +1082,17 @@ def prepare(ctx, conn, ai, job, items, dry_run):
            f"{why[:500]}\nIf it was submitted, close the tab. If not, fix it and press Submit yourself.",
            "#b35900")
     return page, "unclear"
+
+
+def back_to_ai(ai):
+    """After a job: show the AI chat tab again (web AI), so the next bid goes on there while
+    the tabs left for you stay open behind it."""
+    page = getattr(ai, "page", None)
+    try:
+        if page is not None and not page.is_closed():
+            page.bring_to_front()
+    except Exception:
+        pass
 
 
 def check_watch(conn, watch):
@@ -825,9 +1217,7 @@ def main():
     args = parser.parse_args()
 
     conn = db.connect()
-    bank = bank_mod.load_bank()
-    bank_mod.sync_bank(conn, bank)
-    bank_mod.save_bank(bank)
+    bank = bank_mod.load_bank()     # only My profile is used: the AI answers the questions
 
     companies = selected_companies() if args.selected_companies else None
     if companies:
@@ -839,8 +1229,8 @@ def main():
     if only_jobs:
         print(f"{len(only_jobs)} selected job(s)")
     ready, waiting_ai, blocked = pick_jobs(conn, bank, only_jobs or None, companies)
-    print(f"{len(ready)} jobs ready ({waiting_ai} with AI essays to write) | "
-          f"{blocked} need answers in the answer bank")
+    print(f"{len(ready)} jobs ready ({waiting_ai} with questions the AI answers) | "
+          f"{blocked} blocked by an empty My profile field (name, email, phone, resume)")
 
     # One application per company: skip companies already applied to, and queue only the
     # first (newest) job of each company in this run. Dry runs may still try several.
@@ -866,14 +1256,14 @@ def main():
     if not queue:
         return
 
-    # AI is needed for tailored resumes and/or per-job essay answers
+    # AI is needed for the tailored resumes and the answers
     need_ai = TAILORED_RESUME or waiting_ai > 0
     provider = args.ai or ai_settings.get("resume")[0]
     # setup check BEFORE touching any job: a missing AI tool must not fail jobs
     if need_ai and provider in ai_settings.CLI_PROVIDERS:
         from web_ai import CLI, find_cli
         if not find_cli(CLI[provider][0]):
-            print(f"\nSTOPPED: resumes/essays are set to be written by '{provider}', but its program "
+            print(f"\nSTOPPED: resumes and answers are set to be written by '{provider}', but its program "
                   f"'{CLI[provider][0]}' is not installed on this PC.\n"
                   f"Choose another platform in the app's AI tab (Claude Code works here). "
                   f"No job was touched.")
@@ -881,16 +1271,17 @@ def main():
             return
     problem = ai_settings.api_key_problem(provider) if need_ai else None
     if problem:
-        print(f"\nSTOPPED: resumes/essays are set to be written by '{provider}', but {problem}.\n"
+        print(f"\nSTOPPED: resumes and answers are set to be written by '{provider}', but {problem}.\n"
               f"No job was touched.")
         notify("AutoBid: not started", f"{provider}: {problem}")
         return
 
+    tried = set()          # jobs this run worked on: only these are saved to Supabase at the end
     with sync_playwright() as pw:
         ctx = open_browser(pw)
         ai = ai_settings.make_ai("resume", ctx, args.ai, args.model) if need_ai else None
         if ai:
-            print(f"Resumes and essays are written by {ai.label}")
+            print(f"Resumes and answers are written by {ai.label}")
         keep_open = []      # tabs you should look at: errors, unclear, dry runs, unsolved bot checks
         watch = {}          # tabs you finish by hand: when one goes through it is marked applied
         try:
@@ -911,8 +1302,9 @@ def main():
                             continue
                         page, state = None, None
                         tabs_before = list(ctx.pages)
+                        tried.add(job["id"])
                         try:
-                            page, state = prepare(ctx, conn, ai, job, items, args.dry_run)
+                            page, state = prepare(ctx, conn, ai, job, items, args.dry_run, bank)
                         except Exception as e:
                             # whatever went wrong with this job, never close the browser
                             # over it: the tab stays open for you
@@ -934,20 +1326,26 @@ def main():
                                 continue
                             msg = ("form did not load" if isinstance(e, PWTimeout)
                                    else f"bot error: {str(e).splitlines()[0][:200]}")
-                            db.set_status(conn, job["id"], "failed", msg)
+                            db.set_status(conn, job["id"], "needs_you", msg)
                             print(f"    failed: {msg}")
                             if not isinstance(e, PWTimeout):
                                 traceback.print_exc()
                             for p in new_pages:
                                 banner(p, "NOT applied - the bot hit an error", msg)
                                 keep_open.append(p)
+                                if not args.dry_run:
+                                    watch[job["id"]] = (job, p)
                             continue
-                        if state == "needs_you":
+                        if state == "needs_you":          # a bot check: solved at the batch end
                             pending[job["id"]] = (job, page)
-                        elif page is not None and state in ("failed", "unclear", "dry", "retry"):
+                        elif page is not None and state in ("failed", "unclear", "dry", "retry", "incomplete"):
+                            # not finished: the tab stays open as it is, the run goes on
                             keep_open.append(page)
-                            if state in ("unclear", "retry"):
-                                watch[job["id"]] = (job, page)
+                            if state != "dry":
+                                watch[job["id"]] = (job, page)   # you press Submit -> marked applied
+                            if state == "incomplete":
+                                print("    tab kept open for you - going on with the next job")
+                        back_to_ai(ai)
                     wait_for_you(conn, pending, watch)
                     keep_open += [p for _, p in pending.values()]
                     keep_open += [p for p in ctx.pages if p not in keep_open and _has_banner(p)]
@@ -966,12 +1364,16 @@ def main():
                        "SUM(status='failed') f FROM jobs").fetchone()
     print(f"\nTotal: {row['a'] or 0} applied | {row['n'] or 0} waiting for bot check | "
           f"{row['f'] or 0} failed")
-    try:                                   # statuses to Supabase, so every computer sees them
-        import sync_db
-        sync_db.sync(conn, quiet=True)
-        print("Statuses synced with Supabase.")
-    except Exception as e:
-        print(f"! Supabase sync skipped: {str(e)[:200]}  (click 'Sync to DB' later)")
+    # only the jobs tried in this run go to Supabase (their resumes were saved when made);
+    # everything else: 'Sync to DB' / the sync after a collection
+    tried = [j for j in tried if j]
+    if tried:
+        try:
+            import sync_db
+            n = sync_db.push_jobs(conn, tried)
+            print(f"Statuses of the {n} job(s) tried in this run saved to Supabase.")
+        except Exception as e:
+            print(f"! Supabase update skipped: {str(e)[:200]}  (click 'Sync to DB' later)")
 
 
 if __name__ == "__main__":

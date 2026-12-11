@@ -7,8 +7,8 @@ The same question ("Will you now or in the future require sponsorship...",
 the Diversity Survey, ...) appears on many jobs with a different field id each time,
 so answers are matched by question text + type.
 
-The bank and your profile are stored in Supabase (the Resume Builder project), not in a
-local file, so the same answers are used on every computer.
+The bank and your profile are stored in this bot's own file, data/answer_bank.json
+(not shared with the other bots).
 
 Usage:
     python answers.py              # add new questions from the DB to the bank, show coverage
@@ -32,11 +32,12 @@ from pathlib import Path
 
 import db
 from config import BASE_DIR, TAILORED_RESUME
-import supabase_db as supa
+import autobid_qbank as qbank
+import profile_fields as pf
 
 PLATFORM = "ashby"                       # autobid_questions.platform for this bot
 LEGACY_PATH = BASE_DIR / "answers.json"  # old local bank: imported into Supabase once
-STORAGE_NAME = "the answer bank (Supabase)"
+STORAGE_NAME = "this bot's answer bank (data/answer_bank.json)"
 TAILORED_PLACEHOLDER = "<tailored resume>"
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -52,6 +53,8 @@ DEFAULT_PROFILE = {
     "location": "",          # e.g. "Austin, Texas, United States"
     "resume_file": "",       # only used when TAILORED_RESUME = False in config.py
 }
+# every bot asks for the same My profile fields (common/profile_fields.py), plus its own
+DEFAULT_PROFILE = {**pf.DEFAULT_PROFILE, **DEFAULT_PROFILE}
 
 # Questions answered straight from "profile" (never listed in the bank).
 PROFILE_BY_PATH = {
@@ -83,7 +86,31 @@ def profile_key(q):
         for pattern, key in PROFILE_BY_TITLE:
             if re.match(pattern, title):
                 return key
-    return None
+    return _pf_match(q)
+
+def _pf_match(q):
+    """The shared My profile rules (common/profile_fields.py) for any question shape."""
+    if isinstance(q, dict):
+        title, qtype = q.get("title") or q.get("question") or "", q.get("type") or ""
+    else:
+        keys = q.keys()
+        title = (q["title"] if "title" in keys else "") or ""
+        qtype = (q["type"] if "type" in keys else "") or ""
+    return pf.match(title, qtype)
+
+
+def profile_answer(q, profile):
+    """(profile key, value) when My profile answers this question, else (None, None).
+    An empty profile field leaves the question to the answer bank / the AI, except the
+    core ones (name, email, phone, resume): a form is never sent without them."""
+    pkey = profile_key(q)
+    if not pkey:
+        return None, None
+    raw = pf.value(profile, pkey) if pkey in pf.DEFAULT_PROFILE else (profile or {}).get(pkey)
+    if _is_empty(raw) and pkey not in pf.CORE:
+        return None, None
+    return pkey, raw
+
 
 
 try:
@@ -96,10 +123,10 @@ except ImportError:
         return None
 
 
-# ---------------------------------------------------------------- storage: Supabase
-# The bank lives in Supabase (tables autobid_questions + autobid_profile, created by
-# supabase/migrations/004_autobid_answers.sql), so every computer uses the same answers.
-# Nothing is kept locally. An old local answers.json is imported once, then renamed.
+# ---------------------------------------------------------------- storage: this bot only
+# The bank + My profile live in Ashbyhq/data/answer_bank.json (common/autobid_qbank.py), not
+# shared with the other bots. The first time, the old shared Supabase bank is copied in.
+# An old local answers.json is imported once, then renamed.
 
 META_FIELDS = ("question", "type", "form", "note", "choices", "asked_in_jobs")
 
@@ -144,8 +171,7 @@ def _fetch_questions():
 
 def _fetch_profile():
     profile = dict(DEFAULT_PROFILE)
-    for r in supa.select_all("autobid_profile", {"select": "key,value", "order": "key"}):
-        profile[r["key"]] = r["value"] or ""
+    profile.update(qbank.fetch_profile(PLATFORM))
     return profile
 
 
@@ -175,7 +201,7 @@ def _import_local_file():
     prows = [{"key": k, "value": str(v), "updated_at": _now()}
              for k, v in (old.get("profile") or {}).items() if not _is_empty(v) and _is_empty(profile.get(k))]
     if prows:
-        supa.upsert("autobid_profile", prows, "key")
+        qbank.upsert_profile({r["key"]: r["value"] for r in prows}, PLATFORM)
     done = LEGACY_PATH.with_name("answers.json.imported")
     if done.exists():
         done.unlink()
@@ -391,8 +417,7 @@ def import_matched_answers_from_backup(path, bank=None, dry_run=False):
 def set_profile(values, bank=None):
     """Save profile fields (dict) in Supabase. Returns `bank` with the profile refreshed
     (or a freshly loaded bank)."""
-    supa.upsert("autobid_profile", [{"key": k, "value": "" if v is None else str(v), "updated_at": _now()}
-                                    for k, v in values.items()], "key")
+    qbank.upsert_profile(values, PLATFORM)
     if bank is None:
         return load_bank()
     bank["profile"] = _fetch_profile()
@@ -408,7 +433,7 @@ def sync_bank(conn, bank):
         SELECT q.* FROM questions q JOIN jobs j ON j.id = q.job_id
         WHERE j.is_active = 1 AND j.relevant = 1 AND q.required = 1 ORDER BY q.position""").fetchall()
     for q in rows:
-        if profile_key(q) or is_start_date_question(q["title"] or ""):
+        if profile_answer(q, bank.get("profile"))[0] or is_start_date_question(q["title"] or ""):
             continue
         s = stats.setdefault(q["bank_key"], {"row": q, "jobs": set()})
         s["jobs"].add(q["job_id"])
@@ -462,6 +487,15 @@ def _is_empty(v):
     return v is None or v == "" or v == []
 
 
+def yes_no(answer):
+    """True / False for a Yes/No answer: a bool, "Yes", "no", "true", or a sentence that starts
+    with one ("No, I do not need sponsorship"). None when it is neither."""
+    if isinstance(answer, bool):
+        return answer
+    m = re.match(r"(yes|no|true|false)\b(?!/)|(y|n)$", str(answer or "").strip().lower())
+    return None if not m else (m.group(1) or m.group(2)) in ("yes", "true", "y")
+
+
 def to_form_value(q, answer):
     """Convert a human answer from the bank into the value Ashby expects.
 
@@ -479,14 +513,8 @@ def to_form_value(q, answer):
         return None
 
     if ftype == "Boolean":
-        if isinstance(answer, bool):
-            return answer, None
-        a = str(answer).strip().lower()
-        if a in ("yes", "y", "true"):
-            return True, None
-        if a in ("no", "n", "false"):
-            return False, None
-        return None, f"expected Yes/No, got {answer!r}"
+        v = yes_no(answer)
+        return (v, None) if v is not None else (None, f"expected Yes/No, got {answer!r}")
     if ftype == "ValueSelect":
         v = match_option(answer)
         return (v, None) if v is not None else (None, f"{answer!r} is not one of the choices")
@@ -499,11 +527,14 @@ def to_form_value(q, answer):
 
 
 def resolve_job(conn, job_id, bank):
-    """Answer the REQUIRED questions of one job from the profile + bank.
+    """The REQUIRED questions of one job. My profile fields (name, email, phone, links, work
+    authorization, ...) and the start date are answered here; every other question is left
+    for the AI (source 'AI', missing=True), which answers them all in one call from the
+    tailored resume JSON (bid.write_answers). The answer bank is not used.
     Optional questions (incl. the Diversity Survey) are left empty.
 
-    Returns a list of dicts: question row, value, source ('profile'|'bank'),
-    or missing=True / error=... when it cannot be answered yet.
+    bank: {"profile": My profile, ...} (load_bank()).
+    Returns a list of dicts: question row, value, source, or missing=True / error=...
     """
     # Exception: the resume is always uploaded, even when the job marks it optional.
     rows = conn.execute("SELECT * FROM questions WHERE job_id=? AND (required=1 "
@@ -539,23 +570,18 @@ def _resolve_rows(rows, bank, by_key):
                     item["value"], item["error"] = str(raw), None
             result.append(item)
             continue
-        prep = prepared_answer(q)
-        if prep is not None:
-            # written for THIS job by "Prepare answers" (edit it in the Answers tab)
-            item["source"] = "job (prepared)"
-            item["value"], item["error"] = to_form_value(q, prep)
-            result.append(item)
-            continue
-        pkey = profile_key(q)
+        pkey, praw = profile_answer(q, bank["profile"])
         if pkey == "resume_file" and TAILORED_RESUME:
             # made per job by bid.py (common/resume.py) right before filling the form
             item["value"], item["source"] = TAILORED_PLACEHOLDER, "tailored resume (AI)"
             result.append(item)
             continue
-        if pkey:
-            raw, item["source"] = bank["profile"].get(pkey), f"profile.{pkey}"
-        else:
-            raw, item["source"] = (by_key.get(q["bank_key"]) or {}).get("answer"), "bank"
+        if not pkey:
+            # written by the AI for this job, from the tailored resume JSON
+            item["source"], item["missing"] = "AI", True
+            result.append(item)
+            continue
+        raw, item["source"] = praw, f"profile.{pkey}"
         if _is_empty(raw):
             item["missing"] = True
         else:
@@ -584,11 +610,21 @@ def blocking(items):
     return [i for i in items if i["missing"] or i["error"]]
 
 
+# My profile fields the AI must never make up: an empty one blocks the job
+CONTACT_KEYS = {"name", "first_name", "last_name", "email", "phone", "resume_file"}
+
+
 def ai_writable(item):
-    """A missing text/essay answer from the bank: the AI step can write it per job.
-    (Missing PROFILE fields like Name or Email never go to the AI.)"""
-    return (item["missing"] and not item["error"] and item["source"] == "bank"
-            and item["q"]["type"] in TEXT_TYPES)
+    """A question the AI answers for this job: every non-profile question, a profile answer
+    that matches none of the choices, and an empty profile field that is not contact data
+    (salary, address, ...). Missing Name / Email / Phone / Resume never go to the AI."""
+    src = item.get("source") or ""
+    if src == "AI":
+        return bool(item["missing"] or item["error"])
+    if src.startswith("profile."):
+        key = src.split(".", 1)[1]
+        return bool(item["error"]) or (item["missing"] and key not in CONTACT_KEYS)
+    return False
 
 
 # ---------------------------------------------------------------- CLI

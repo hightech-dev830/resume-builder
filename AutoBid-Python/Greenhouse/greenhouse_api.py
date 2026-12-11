@@ -124,7 +124,13 @@ def _normalize(token: str, company: str, job: dict, with_content: bool = False) 
     locs = _locations(job)
     location = locs[0] if locs else ""
     blob = " | ".join(locs)
-    remote = bool(looks_remote(blob) or looks_remote(job.get("title") or ""))
+    # the company's own work-arrangement field ("Work Arrangement: Remote", "work_model:
+    # Hybrid", ...) wins; location "Atlanta, Georgia, USA" alone says nothing about remote
+    arrangement = workplace_from_metadata(job.get("metadata"))
+    if arrangement:
+        remote = arrangement == "Remote"
+    else:
+        remote = bool(looks_remote(blob) or looks_remote(job.get("title") or ""))
     jid = str(job.get("id"))
     apply = _apply_url(token, job)
     abs_url = (job.get("absolute_url") or "").strip() or apply
@@ -150,7 +156,7 @@ def _normalize(token: str, company: str, job: dict, with_content: bool = False) 
         "dept_path": " > ".join(depts),
         "location": location,
         "locations": locs,
-        "workplace_type": "Remote" if remote else "OnSite",
+        "workplace_type": arrangement or ("Remote" if remote else "OnSite"),
         "is_remote": int(remote),
         "job_url": abs_url,
         "apply_url": apply,
@@ -161,6 +167,36 @@ def _normalize(token: str, company: str, job: dict, with_content: bool = False) 
         "updated_at": (job.get("updated_at") or "")[:40] or None,
         "gh_id": jid,
     }
+
+
+_ARRANGEMENT_FIELD = re.compile(
+    r"work.?(arrangement|model|type|place|location|style|setting|mode|environment)|"
+    r"workplace|location.?type|remote|office.?(type|policy)|on.?site", re.I)
+
+
+def workplace_from_metadata(metadata) -> str | None:
+    """"Remote" / "Hybrid" / "OnSite" from a board's custom job fields, None if none say."""
+    found = None
+    for m in metadata or []:
+        name = str(m.get("name") or "")
+        if not _ARRANGEMENT_FIELD.search(name):
+            continue
+        value = m.get("value")
+        if isinstance(value, bool):          # e.g. {"name": "Remote", "value": true}
+            if re.search(r"remote", name, re.I):
+                found = found or ("Remote" if value else None)
+            continue
+        text = " ".join(map(str, value)) if isinstance(value, list) else str(value or "")
+        if re.search(r"remote", name, re.I) and re.fullmatch(r"\s*(yes|true|y)\s*", text, re.I):
+            found = "Remote"                 # e.g. "Remote eligible: Yes"
+            continue
+        if re.search(r"\bhybrid\b", text, re.I):
+            return "Hybrid"
+        if re.search(r"\bremote\b|\bdistributed\b|\bwork from home\b|\bwfh\b", text, re.I):
+            found = "Remote"
+        elif re.search(r"\bon[- ]?site\b|\bin[- ]office\b|\bin[- ]person\b|\boffice\b", text, re.I):
+            found = found or "OnSite"
+    return found
 
 
 def looks_remote(text: str) -> bool:

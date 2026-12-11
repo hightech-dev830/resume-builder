@@ -56,7 +56,9 @@ def _bool_word(v):
         return "yes"
     if t in ("no", "n", "false", "0"):
         return "no"
-    return None
+    # a sentence that starts with Yes / No ("No, I do not need sponsorship")
+    m = re.match(r"(yes|no)\b(?!/)", t)
+    return m.group(1) if m else None
 
 
 def score(answer, option) -> float:
@@ -513,7 +515,14 @@ def _fill_group(page, f, values):
         try:
             el.check(force=True, timeout=2000)
         except Exception:
-            el.evaluate("e => e.click()")
+            # a raw click toggles: only when it is not ticked yet (else it un-ticks the answer)
+            el.evaluate("e => { if (!e.checked) e.click(); }")
+        try:
+            if not el.is_checked():
+                print(f"      ! “{f['options'][i][:40]}” did not stay selected")
+                ok = False
+        except Exception:
+            pass
     return ok
 
 

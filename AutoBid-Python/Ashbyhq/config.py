@@ -38,9 +38,9 @@ STALE_BOARD_DAYS = 180
 STALE_BOARD_RECHECK_DAYS = 14
 
 # Only keep jobs whose workplace type is in this set ("Remote", "Hybrid", "OnSite").
-# Hybrid is included: many Ashby boards (Notion, etc.) list almost everything as Hybrid
-# even when the role is US-based / remote-friendly.
-WORKPLACE_TYPES = {"Remote", "Hybrid"}
+# Remote jobs only: Hybrid and On-site jobs are skipped (common/remote.py also drops a
+# "Remote" job whose location / title says hybrid, on-site, in-office or in-person).
+WORKPLACE_TYPES = {"Remote"}
 
 # Location matching is implemented in scrape_jobs.location_ok (US states/cities,
 # "North America", bare "Remote", …). LOCATION_FILTER=None keeps every country;

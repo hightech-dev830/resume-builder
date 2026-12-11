@@ -1,10 +1,10 @@
 {
   "resume": {
-    "provider": "deepseek",
+    "provider": "chatgpt",
     "model": ""
   },
   "relevance": {
-    "provider": "deepseek",
+    "provider": "chatgpt",
     "model": ""
   },
   "prompt_source": "resume_builder"

@@ -19,6 +19,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 import answers as bank_mod
+import remote
 import db
 import wellfound_browser as wf
 from config import (BATCH_SIZE, BATCH_WAIT_MIN, STOP_FLAG, VERIFY_FLAG,
@@ -42,6 +43,51 @@ def _truthy(v):
     if isinstance(v, bool):
         return v
     return str(v).strip().lower() in ("1", "true", "yes", "y")
+
+
+# Tick the Yes / No radio of one question: find the smallest element whose text is the
+# question, walk up to the nearest block that holds radio buttons, pick the one labelled `choice`.
+_PICK_RADIO_JS = r"""([pattern, choice]) => {
+  const rx = new RegExp(pattern, 'i');
+  let q = null;
+  for (const el of document.querySelectorAll('label, legend, p, span, div, h2, h3, h4')) {
+    if (!rx.test(el.innerText || '')) continue;
+    if (!q || q.contains(el)) q = el;
+  }
+  if (!q) return 'question not found';
+  const want = choice.toLowerCase(), wantValue = want === 'yes' ? 'true' : 'false';
+  for (let p = q; p && p !== document.body; p = p.parentElement) {
+    const radios = [...p.querySelectorAll('input[type=radio]')];
+    if (!radios.length) continue;
+    for (const r of radios) {
+      const lab = (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || r.closest('label');
+      const text = ((lab && lab.innerText) || (r.parentElement && r.parentElement.innerText) || '').trim().toLowerCase();
+      const value = (r.value || '').toLowerCase();
+      if (text !== want && value !== want && value !== wantValue) continue;
+      if (!r.checked) (lab || r).click();
+      if (!r.checked) r.click();
+      return r.checked ? 'ok' : 'did not stay selected';
+    }
+    return `no "${choice}" choice next to the question`;
+  }
+  return 'no radio buttons next to the question';
+}"""
+
+_BANNER_JS = r"""([title, text]) => {
+  let b = document.getElementById('autobid-banner');
+  if (!b) { b = document.createElement('div'); b.id = 'autobid-banner'; document.body.appendChild(b); }
+  b.style.cssText = `position:fixed;bottom:0;left:0;right:0;z-index:2147483647;padding:10px 16px;
+    background:#b35900;color:#fff;font:14px/1.4 Segoe UI,Arial,sans-serif;white-space:pre-wrap`;
+  b.textContent = 'AutoBid: ' + title + '\n' + text;
+}"""
+
+
+def banner(page, title, text):
+    """An orange bar at the bottom of a tab left open for you, with the reason."""
+    try:
+        page.evaluate(_BANNER_JS, [title, text])
+    except Exception:
+        pass
 
 
 def fill_application(page, resolved, profile, dry_run=False):
@@ -126,21 +172,24 @@ def fill_application(page, resolved, profile, dry_run=False):
                 except Exception:
                     print("    ! could not set years of experience")
 
-    # Yes/No radios
+    # Yes/No radios: each answer goes into the radio group of ITS question (never "the 2nd
+    # No on the page", which lands in another question when the form order differs)
     for label, key in (
         (r"legally authorized to work in the United States", "authorized_us"),
         (r"require sponsorship for a US employment visa", "sponsorship"),
     ):
-        ans = _truthy(profile.get(key))
-        choice = "Yes" if ans else "No"
+        if bank_mod._is_empty(profile.get(key)):
+            print(f"    ! My profile has no answer for {key} - pick Yes/No yourself")
+            continue
+        choice = "Yes" if _truthy(profile.get(key)) else "No"
         try:
-            group = page.locator(f"text=/{label}/i").locator("xpath=ancestor::*[self::div or self::fieldset][1]")
-            group.get_by_label(choice, exact=True).check(timeout=2000)
-        except Exception:
-            try:
-                page.get_by_role("radio", name=choice).nth(0 if "authorized" in label else 1).check(timeout=1500)
-            except Exception:
-                print(f"    ! could not set {key} → {choice}")
+            res = page.evaluate(_PICK_RADIO_JS, [label, choice])
+        except Exception as e:
+            res = str(e).splitlines()[0][:100]
+        if res == "question not found":
+            continue                     # this form does not ask it
+        if res != "ok":
+            print(f"    ! could not set {key} → {choice}: {res}")
 
     if dry_run:
         print("    dry-run: form filled, not submitting")
@@ -159,13 +208,27 @@ def fill_application(page, resolved, profile, dry_run=False):
     else:
         return "no_submit"
 
-    page.wait_for_timeout(2500)
-    if wf.is_email_verify_page(page):
-        return "email_verify"
-    # success heuristics
-    if page.locator("text=/application (has been )?submitted|thanks for applying/i").count():
-        return "applied"
+    # wait for Wellfound's answer: its confirmation, or the email-code step
+    for _ in range(20):
+        page.wait_for_timeout(750)
+        if wf.is_email_verify_page(page):
+            return "email_verify"
+        if confirmed(page):
+            return "applied"
     return "submitted"
+
+
+_DONE = re.compile(r"application (has been |was )?(successfully )?(submitted|sent|received)|"
+                   r"thank(s| you)( so much)? for applying|you('ve| have) (successfully )?applied", re.I)
+
+
+def confirmed(page):
+    """Applied ONLY when Wellfound says so on the page. Clicking Submit, leaving the email
+    step or seeing your Profile page is not a confirmation."""
+    try:
+        return bool(_DONE.search(page.inner_text("body", timeout=2000)[:8000]))
+    except Exception:
+        return False
 
 
 def re_label(name):
@@ -189,17 +252,9 @@ def wait_email_verify(page, job):
         if wait_while_paused():
             VERIFY_FLAG.unlink(missing_ok=True)
             return "stopped"
-        if not wf.is_email_verify_page(page):
+        if confirmed(page):              # code typed and Wellfound confirmed the application
             VERIFY_FLAG.unlink(missing_ok=True)
             return "verified"
-        # code typed + page moved
-        try:
-            if page.locator("text=/application (has been )?submitted|thanks for applying|Profile|Preferences/i").count():
-                if "email_verification" not in (page.url or ""):
-                    VERIFY_FLAG.unlink(missing_ok=True)
-                    return "verified"
-        except Exception:
-            pass
         time.sleep(1.5)
     VERIFY_FLAG.unlink(missing_ok=True)
     return "timeout"
@@ -219,14 +274,14 @@ def apply_job(page, conn, job, bank, dry_run=False):
     wf.dismiss_cookies(page)
     if not wf.wait_for_apply_form(page):
         print("    ! apply form did not open")
-        db.set_status(conn, job["id"], "failed", "apply form missing")
+        db.set_status(conn, job["id"], "needs_you", "apply form missing")
         return "failed"
 
     result = fill_application(page, resolved, bank["profile"], dry_run=dry_run)
     if result == "dry_run":
         return "dry_run"
     if result == "no_submit":
-        db.set_status(conn, job["id"], "failed", "submit button missing")
+        db.set_status(conn, job["id"], "needs_you", "submit button missing")
         return "failed"
     if result == "email_verify":
         db.set_status(conn, job["id"], "needs_you", "email verification")
@@ -237,9 +292,14 @@ def apply_job(page, conn, job, bank, dry_run=False):
             return "applied"
         print(f"    needs you ({vr})")
         return "needs_you"
-    db.set_status(conn, job["id"], "applied")
-    print("    APPLIED")
-    return "applied"
+    if result == "applied":
+        db.set_status(conn, job["id"], "applied")
+        print("    APPLIED")
+        return "applied"
+    # Submit clicked, but Wellfound showed no confirmation: not applied until you check it
+    db.set_status(conn, job["id"], "needs_you", "submitted, but no confirmation seen - check the tab")
+    print("    no confirmation after Submit - tab kept open for you (stays 'needs_you')")
+    return "needs_you"
 
 
 def main():
@@ -263,22 +323,83 @@ def main():
     stats = {"applied": 0, "dry_run": 0, "needs_you": 0, "failed": 0, "skipped": 0}
     with sync_playwright() as pw:
         ctx = wf.open_ctx(pw)
-        page = ctx.new_page()
+        keep = []            # tabs of bids that did not finish: left open for you
         try:
             for job in jobs:
                 if wait_while_paused() or stop_requested():
                     print("Stopped.")
                     break
+                why = remote.job_reason(job)
+                if why:      # remote jobs only
+                    print(f"  skip {job['title']}: not remote ({why})")
+                    continue
+                # one tab per job: the next job never overwrites a form you still have to finish
+                page = ctx.new_page()
                 try:
                     r = apply_job(page, conn, job, bank, dry_run=args.dry_run)
-                    stats[r] = stats.get(r, 0) + 1
                 except Exception as e:
-                    stats["failed"] += 1
-                    db.set_status(conn, job["id"], "failed", str(e)[:160])
+                    r = "failed"
+                    db.set_status(conn, job["id"], "needs_you", str(e)[:160])
                     print(f"    FAILED: {e}")
+                    banner(page, "NOT applied - the bot hit an error", str(e).splitlines()[0][:300])
+                stats[r] = stats.get(r, 0) + 1
+                if r in ("applied", "skipped") or page.url in ("about:blank", ""):
+                    try:
+                        page.close()
+                    except Exception:
+                        pass
+                else:
+                    if r != "failed":
+                        banner(page, {"dry_run": "dry run - filled, NOT submitted",
+                                      "needs_you": "not finished - please finish this one"}.get(r, r),
+                               "Close this tab when you are done.")
+                    keep.append((job, page, r != "dry_run"))
+                    print("    tab kept open for you - going on with the next job")
+            wait_for_tabs(ctx, keep, conn)
         finally:
-            ctx.close()
+            try:
+                ctx.close()
+            except Exception:
+                pass
     print("Done:", stats)
+
+
+def wait_for_tabs(ctx, kept, conn):
+    """Never close the browser while a bid tab still needs you: wait until you closed those
+    tabs (or the browser window). The app's Stop button ends it at any time.
+    kept: [(job, page, watch)]. A watched tab you finish is marked applied once Wellfound
+    confirms it; a tab you close unfinished stays 'needs_you'."""
+    kept = [k for k in kept if not k[1].is_closed()]
+    pages = [p for _, p, _ in kept]
+    if not pages:
+        return
+    notify("AutoBid Wellfound: check the browser",
+           f"{len(pages)} application(s) not finished - their tabs stay open until you close them.")
+    print(f"\n{len(pages)} tab(s) not finished - the browser stays open until you close them "
+          f"(or press Stop):")
+    for p in pages:
+        try:
+            print(f"   - {p.title()[:70]}  {p.url}")
+        except Exception:
+            pass
+    while True:
+        try:
+            if all(p.is_closed() for p in pages) or not ctx.pages:
+                break
+            if stop_requested():
+                print("Stop requested - closing the browser.")
+                break
+            for item in list(kept):
+                job, page, watch = item
+                if watch and not page.is_closed() and confirmed(page):
+                    db.set_status(conn, job["id"], "applied", "finished by you")
+                    print(f"  APPLIED (finished by you): {job['title']}")
+                    page.close()
+                    kept.remove(item)
+            ctx.pages[0].wait_for_timeout(1000)
+        except Exception:            # browser window closed
+            break
+    print("All tabs closed.")
 
 
 if __name__ == "__main__":

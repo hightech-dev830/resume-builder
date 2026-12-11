@@ -148,7 +148,7 @@ python bid.py --dry-run --job <job-id>   # fill one form, don't submit: check it
 python bid.py                            # apply for real, in batches
 ```
 
-1. It opens up to `BATCH_SIZE` jobs (default 5), one tab each. It fills the required fields from the answer bank, uploads the resume, and clicks **Submit Application**.
+1. It opens up to `BATCH_SIZE` jobs (default 5), one tab each. For each job the AI first writes the tailored resume (PDF + Word, saved to the DB), then answers every required question that is not a My profile field from that resume in one call. The bot fills the form, uploads the resume, and clicks **Submit Application**.
    - If no bot check appears, the application is submitted, the tab closes, and the job is marked `applied`.
    - If a bot check appears, the tab stays open and the job is marked `needs_you`.
 2. You get **one** notification: "N applications are waiting for you". Solve the bot check in each tab. Each tab submits and closes by itself, and the next tab comes to the front.
@@ -158,5 +158,5 @@ Notes:
 - Ashby uses **invisible reCAPTCHA Enterprise**. There's no checkbox on the form; an image challenge appears only after Submit, when reCAPTCHA isn't sure.
 - The bot uses your installed Chrome with its own profile (`data/chrome-profile`). Cookies build up over time, so bot checks get rarer.
 - `APPLY_LIMITS` in `config.py` keeps the bot within company limits. Ashby allows 3 applications in 60 days.
-- Empty required text/essay questions are written by the AI per job during the bid step (same AI as resumes). Yes/no, choice and profile answers must still be filled in the Answers tab.
+- The answer bank is not used by Apply. My profile fields (name, contact, work authorization, sponsorship, …) come from My profile; every other question is answered by the AI per job (same AI as resumes), following the question prompt in the Resume tab.
 - The "Autofill from resume" box at the top of the form is never used, because it would overwrite answers.

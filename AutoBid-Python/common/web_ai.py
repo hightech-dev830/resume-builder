@@ -50,8 +50,10 @@ PROVIDERS = {
             "[data-testid='prompt-textarea']",
             "#prompt-textarea",
             "div[contenteditable='true'][data-lexical-editor='true']",
-            "textarea[placeholder*='Ask']",
-            "textarea",
+            # chatgpt.com first shows a stand-in textarea#pending-home-input and swaps in the
+            # ProseMirror editor ~3s later: text typed into the stand-in is lost
+            "textarea[placeholder*='Ask']:not(#pending-home-input)",
+            "textarea:not(#pending-home-input)",
         ],
         "new_chat": [
             "a[data-testid='create-new-chat-button']",
@@ -82,9 +84,13 @@ PROVIDERS = {
         ],
         "send": ["button[data-testid='send-button']", "#composer-submit-button",
                  "button[aria-label*='Send message']", "button[aria-label*='Send']"],
-        "busy": ["button[data-testid='stop-button']", "button[aria-label='Stop streaming']",
+        # Dec 2026 DOM: each turn is [data-talvt-turn-state=in_progress|complete]; the answer is
+        # div[data-chatgpt-assistant-response]; the user's message [data-user-message-bubble]
+        "busy": ["[data-talvt-turn-state='in_progress']", "button[aria-label='Stop']",
+                 "button[data-testid='stop-button']", "button[aria-label='Stop streaming']",
                  "button[aria-label*='Stop generating']"],
         "answer": [
+            "div[data-chatgpt-assistant-response]",
             "[data-message-author-role='assistant']",
             "div[data-message-author-role='assistant']",
             "[data-role='assistant']",
@@ -92,6 +98,7 @@ PROVIDERS = {
             ".agent-turn",
         ],
         "user": [
+            "[data-user-message-bubble='true']",
             "[data-message-author-role='user']",
             "div[data-message-author-role='user']",
             "[data-role='user']",
@@ -315,27 +322,43 @@ class WebAI:
             return self._ask_cli(prompt)
         return self._ask_web(prompt)
 
-    def ask_json(self, prompt, required_keys=(), **api_opts):
+    @staticmethod
+    def _fix_message(keys):
+        need = ", ".join(repr(k) for k in keys) or "(any object)"
+        example = "{" + ", ".join(f'"{k}": "answer {k}"' for k in keys) + "}"
+        return (
+            f"Your reply was missing required keys [{need}]. "
+            f"Reply with ONLY one JSON object inside a ```json code block, exactly like:\n"
+            f"{example}\n"
+            "Keys must be those strings. No nesting, no arrays, no question titles as keys."
+        )
+
+    def _checked(self, data, keys):
+        if data is None:
+            raise RuntimeError(f"{self.provider} did not return valid JSON")
+        missing = [k for k in keys if k not in data or (
+            not isinstance(data[k], (list, dict)) and not str(data[k] if data[k] is not None else "").strip())]
+        if missing:
+            raise RuntimeError(f"{self.provider} answer is missing {missing}")
+        return data
+
+    def ask_json(self, prompt, required_keys=(), keep_chat=False, **api_opts):
         """ask() and parse a JSON object from the answer (one retry in the same chat).
         API platforms: pass schema=... for a guaranteed-valid JSON answer (structured output).
         required_keys: string keys that must exist (essay answers use \"0\",\"1\",...).
 
-        Web chat (DeepSeek/ChatGPT/Claude): after a successful answer the thread is deleted
-        so the sidebar does not fill and free accounts are less likely to trip abuse filters.
+        Web chat (DeepSeek/ChatGPT/Claude): after the answer the thread is deleted so the
+        sidebar does not fill and free accounts are less likely to trip abuse filters.
+        keep_chat=True: a successful answer leaves the thread open for follow_up_json()
+        (the caller must end it: follow_up_json() or finish_web_chat()).
         """
         keys = [str(k) for k in required_keys]
+        ok = False
         try:
             text = self.ask(prompt, **api_opts)
             data = coerce_keyed_json(text, keys)
             if data is None or any(k not in data for k in keys):
-                need = ", ".join(repr(k) for k in keys) or "(any object)"
-                example = "{" + ", ".join(f'"{k}": "answer {k}"' for k in keys) + "}"
-                fix = (
-                    f"Your reply was missing required keys [{need}]. "
-                    f"Reply with ONLY one JSON object inside a ```json code block, exactly like:\n"
-                    f"{example}\n"
-                    "Keys must be those strings. No nesting, no arrays, no question titles as keys."
-                )
+                fix = self._fix_message(keys)
                 if self.provider in API:
                     text = self.ask(prompt + "\n\n" + fix, **api_opts)
                 elif self.provider in CLI:
@@ -343,14 +366,47 @@ class WebAI:
                 else:
                     text = self._send_and_wait(fix)
                 data = coerce_keyed_json(text, keys)
-            if data is None:
-                raise RuntimeError(f"{self.provider} did not return valid JSON")
-            missing = [k for k in keys if k not in data or not str(data.get(k) or "").strip()]
-            if missing:
-                raise RuntimeError(f"{self.provider} answer is missing {missing}")
+            data = self._checked(data, keys)
+            ok = True
             return data
         finally:
-            # Always try to delete the web thread when this ask finishes (success or fail).
+            # delete the web thread when this ask finishes - unless the caller goes on in it
+            if not (keep_chat and ok):
+                self.finish_web_chat()
+
+    def can_follow_up(self):
+        """True when a web chat thread kept open by ask_json(keep_chat=True) can take the
+        next message (API / CLI platforms have no thread: every call is a fresh one)."""
+        return not self.follow_up_blocker()
+
+    def follow_up_blocker(self):
+        """Why the open thread cannot take a follow-up ("" when it can)."""
+        if self.provider not in PROVIDERS:
+            return f"{self.provider} has no chat thread"
+        try:
+            if self.page is None or self.page.is_closed():
+                return "the AI tab is closed"
+            if not (self._have_chat or self._in_saved_conversation()):
+                return f"no open chat thread (page: {self._page_url()[:60]})"
+        except Exception as e:
+            return f"AI tab not usable ({e})"
+        return ""
+
+    def follow_up_json(self, prompt, required_keys=()):
+        """Send the next message in the SAME web chat thread (it still holds the earlier
+        prompt and answer, e.g. the tailored resume) and parse a JSON object from the reply
+        (one retry in the thread). The thread is deleted afterwards."""
+        keys = [str(k) for k in required_keys]
+        try:
+            print(f"    {self.provider}: same chat thread ({self._page_url()[:70]})")
+            text = self._send_and_wait(prompt, same_thread=True)
+            data = coerce_keyed_json(text, keys)
+            if data is None or any(k not in data for k in keys):
+                data = coerce_keyed_json(
+                    self._send_and_wait(self._fix_message(keys), same_thread=True), keys)
+            self._last_web_ask_at = time.time()
+            return self._checked(data, keys)
+        finally:
             self.finish_web_chat()
 
     def finish_web_chat(self):
@@ -380,10 +436,12 @@ class WebAI:
     # ------------------------------------------------------------ API (your key)
 
     def _ask_api(self, prompt, system=None, schema=None, max_tokens=16000, effort="low"):
-        """One call with your API key through Resume Builder's own AI code (Node)."""
+        """One call with this bot's API key through its own resume engine (Node, common/engine)."""
+        import ai_settings
         req = {"provider": API[self.provider], "model": self.model, "system": system,
                "user": prompt, "schema": schema, "maxTokens": max_tokens, "effort": effort,
-               "task": f"autobid-{self.task}" if self.task else "autobid"}
+               "apiKey": ai_settings.load_api_keys().get(self.provider, ""),
+               "proxy": ai_settings.api_proxy()}
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
             json.dump(req, f, ensure_ascii=False)
             path = f.name
@@ -459,7 +517,7 @@ class WebAI:
     def _chatgpt_composer_by_role(self):
         """Find the Ask ChatGPT box when CSS ids are gone (current Free UI)."""
         try:
-            loc = self.page.get_by_role("textbox", name=re.compile(r"Ask|ChatGPT|Message|prompt", re.I))
+            loc = self.page.get_by_role("textbox", name=re.compile(r"Ask|ChatGPT|Message|prompt", re.I))                 .and_(self.page.locator("[contenteditable='true']"))   # not the stand-in textarea
             if self._element_usable(loc):
                 return loc.last if loc.count() > 1 else loc.first
         except Exception:
@@ -621,6 +679,11 @@ class WebAI:
             pages = list(self.context.pages)
         except Exception:
             return False
+        # keep the tab we already use (it holds the open thread): another chatgpt.com tab
+        # would be a different chat and the resume -> answers thread would be lost
+        if self.page is not None and self.page in pages:
+            pages.remove(self.page)
+            pages.insert(0, self.page)
         for p in pages:
             try:
                 if p.is_closed():
@@ -801,6 +864,21 @@ class WebAI:
             return False
         if not self._in_saved_conversation() and not self._have_chat:
             return False
+        if self.provider == "deepseek":
+            # DeepSeek: the bot's chat is the only one kept -> Settings -> Data -> Delete all
+            if self._clear_deepseek_via_settings():
+                self._have_chat = False
+                self._click_new_chat()
+                return True
+            return False
+        if self.provider == "chatgpt":
+            # Settings -> Data controls -> Delete all; quick per-thread delete as fallback
+            if self._clear_chatgpt_via_settings():
+                return True
+            if self._delete_chatgpt_thread():
+                self._have_chat = False
+                self._click_new_chat()
+                return True
         cfg = PROVIDERS[self.provider]
         self._dismiss_overlays()
         # 1) open the ⋯ / options menu on the current chat
@@ -828,6 +906,84 @@ class WebAI:
         self._have_chat = False
         self._dismiss_overlays()
         return True
+
+    # ChatGPT (checked Dec 2026): bottom-left button[aria-label="Open profile menu"] ->
+    # [role=menuitem] "Settings" (page /settings/account) -> button[aria-label="Data controls"]
+    # (/settings/data-controls) -> button "Delete all" -> dialog "Delete all chats?" with
+    # buttons Cancel / "Delete all".
+    def _chatgpt_chat_count(self):
+        try:
+            return self.page.locator("nav a[href*='/c/']").count()
+        except Exception:
+            return -1
+
+    def _clear_chatgpt_via_settings(self):
+        """Your 4 steps: profile -> Settings -> Data controls -> Delete all (+ confirm)."""
+        page, t0 = self.page, time.time()
+        try:
+            self._dismiss_overlays()
+            opened = False
+            try:
+                page.locator("button[aria-label='Open profile menu']").last.click(timeout=4000)
+                page.locator("[role=menuitem]:has-text('Settings')").first.click(timeout=4000)
+                page.locator("button[aria-label='Data controls']").first.click(timeout=8000)
+                opened = True
+            except Exception:
+                pass
+            if not opened:     # same page, straight URL
+                page.goto("https://chatgpt.com/settings/data-controls",
+                          wait_until="domcontentloaded", timeout=60000)
+            # the row's button (not the dialog's, which does not exist yet)
+            page.locator("button:text-is('Delete all')").first.click(timeout=10000)
+            dialog = page.locator("[role=dialog]:has-text('Delete all chats'), "
+                                  "[role=alertdialog]:has-text('Delete all chats')").last
+            dialog.wait_for(state="visible", timeout=6000)
+            dialog.locator("button:text-is('Delete all')").click(timeout=4000)
+            dialog.wait_for(state="hidden", timeout=15000)
+            ok = True
+        except Exception as e:
+            print(f"    ! chatgpt: Settings → Data controls → Delete all failed "
+                  f"({str(e).splitlines()[0][:100]})")
+            ok = False
+        try:
+            page.keyboard.press("Escape")
+            page.goto(PROVIDERS["chatgpt"]["url"], wait_until="domcontentloaded", timeout=60000)
+            self._first(PROVIDERS["chatgpt"]["input"], timeout=15)
+        except Exception:
+            pass
+        if ok:
+            self._have_chat = False
+            print(f"    chatgpt: deleted all chats (Settings → Data controls, "
+                  f"{time.time() - t0:.0f}s)")
+        return ok
+
+    def _delete_chatgpt_thread(self):
+        """Delete the open ChatGPT thread with the same request its Delete menu sends
+        (hide the conversation), from the logged-in page itself. Seconds instead of the
+        menu clicks that kept missing ('delete menu not found')."""
+        m = re.search(r"chatgpt\.com/c/([0-9a-f-]{20,})", self._page_url(), re.I)
+        if not m:
+            return False
+        try:
+            status = self.page.evaluate(
+                """async (id) => {
+                    const s = await fetch('/api/auth/session', {credentials: 'include'});
+                    const token = s.ok ? (await s.json()).accessToken : null;
+                    if (!token) return 'no-token';
+                    const r = await fetch('/backend-api/conversation/' + id, {
+                        method: 'PATCH', credentials: 'include',
+                        headers: {'Content-Type': 'application/json',
+                                  'Authorization': 'Bearer ' + token},
+                        body: JSON.stringify({is_visible: false})});
+                    return String(r.status);
+                }""", m.group(1))
+        except Exception as e:
+            print(f"    chatgpt: quick delete failed ({str(e).splitlines()[0][:80]}) - using the menu")
+            return False
+        if status == "200":
+            return True
+        print(f"    chatgpt: quick delete answered {status} - using the menu")
+        return False
 
     def _ensure_web_page(self):
         """Reuse one bot-Chrome tab for this provider (login session stays)."""
@@ -863,174 +1019,173 @@ class WebAI:
                 f"(ChatGPT Free is fine - the page DOM likely changed; see composer debug above)")
         return box
 
+    # DeepSeek's page (checked Dec 2026): the account row at the bottom of the sidebar ends in a
+    # ⋯ ICON (div.ds-icon, not a <button>); its menu items are div.ds-dropdown-menu-option;
+    # inside Settings every control is a div[role=button] (Data tab, "Delete all", and the
+    # confirm "Delete all chats" in .ds-modal-content__footer). Saved chats are sidebar links
+    # a[href*="/chat/s/"].
+    _DS_ACCOUNT_ICON_JS = """() => {
+      const vis = e => e.getClientRects().length > 0;
+      const left = e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.x >= 0 && b.x < 400 && b.y > innerHeight - 160; };
+      // the account text (masked email / phone) at the bottom-left; the icon is in its row
+      const leaf = Array.from(document.querySelectorAll('body *')).find(e => !e.children.length && vis(e)
+          && left(e) && /@|\\*{3,}/.test((e.innerText || '').trim()));
+      let icon = leaf && leaf.parentElement && leaf.parentElement.querySelector('.ds-icon, svg');
+      if (!icon) {      // else the last icon in the bottom-left corner
+        const icons = Array.from(document.querySelectorAll('.ds-icon')).filter(e => vis(e) && left(e));
+        icon = icons[icons.length - 1];
+      }
+      return icon || null;
+    }"""
+
     def _deepseek_chat_count(self) -> int:
-        """How many saved chats are listed in the left sidebar (0 = empty / unknown)."""
+        """How many saved chats the left sidebar lists (-1 = unknown)."""
         if self.page is None or self.page.is_closed():
             return 0
         try:
             return int(self.page.evaluate(
-                """() => {
-                  const body = (document.body && document.body.innerText) || '';
-                  if (/No chat history/i.test(body)) return 0;
-                  // Chat rows live under date headers like Today / Yesterday / Last 7 days
-                  const skip = /^(new chat|today|yesterday|last 7 days|last 30 days|older|settings|deepseek)$/i;
-                  const roots = [
-                    ...document.querySelectorAll('aside, [class*="sidebar"], nav, [class*="history"]'),
-                  ];
-                  const root = roots.find(r => /Today|Yesterday|No chat history/i.test(r.innerText || ''))
-                            || roots[0] || document.body;
-                  const nodes = Array.from(root.querySelectorAll('div, a, li, button, span'));
-                  const titles = new Set();
-                  for (const el of nodes) {
-                    if (el.children && el.children.length > 3) continue;
-                    const t = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
-                    if (!t || t.length < 4 || t.length > 120) continue;
-                    if (skip.test(t)) continue;
-                    if (/^\\+|new chat/i.test(t)) continue;
-                    // Prefer leaf-ish nodes that look like chat titles
-                    const kidText = Array.from(el.children || [])
-                      .map(c => (c.innerText || '').trim()).filter(Boolean);
-                    if (kidText.length > 1) continue;
-                    titles.add(t.slice(0, 80));
-                  }
-                  return titles.size;
-                }"""
-            ) or 0)
+                "() => document.querySelectorAll('a[href*=\"/chat/s/\"]').length") or 0)
         except Exception:
-            return -1  # unknown
+            return -1
 
     def _deepseek_history_empty(self) -> bool:
-        """True only when the sidebar explicitly shows 'No chat history'."""
-        if self.page is None or self.page.is_closed():
-            return False
-        try:
-            if self.page.locator("text=/No chat history/i").count():
-                return True
-        except Exception:
-            pass
-        # Strict: do NOT treat "composer ready" as empty — that was skipping deletes
-        n = self._deepseek_chat_count()
-        return n == 0
+        """True when the sidebar lists no saved chat."""
+        return self._deepseek_chat_count() == 0
+
+    def _ds_button(self, text, scope="[role=dialog]"):
+        """A DeepSeek div[role=button] whose text is exactly `text` (inside `scope`)."""
+        return self.page.locator(f"{scope} [role=button]").filter(
+            has_text=re.compile(rf"^\s*{re.escape(text)}\s*$", re.I))
 
     def _open_deepseek_settings(self) -> bool:
-        """Open Settings from the account ⋯ menu at the bottom of the sidebar."""
-        cfg = PROVIDERS["deepseek"]
-        self._dismiss_overlays()
-        # Already on settings?
+        """Step 1-2: ⋯ next to your account at the bottom of the sidebar -> Settings."""
+        page = self.page
         try:
-            if self.page.locator("text=/Delete all chats/i").count():
-                return True
-        except Exception:
-            pass
-        # Direct Settings control if visible
-        if self._click_first(cfg.get("settings_open"), timeout=1500):
-            time.sleep(0.5)
-            if self.page.locator("text=/Delete all chats|Settings/i").count():
-                return True
-        # Bottom-of-sidebar profile / ⋯ menu, then Settings
-        # Scroll sidebar to bottom so the account row is visible
-        try:
-            self.page.evaluate(
-                """() => {
-                  const aside = document.querySelector('aside, [class*="sidebar"]');
-                  if (aside) aside.scrollTop = aside.scrollHeight;
-                }"""
-            )
+            if self._ds_button("Data").count():
+                return True                      # Settings already open
+            page.keyboard.press("Escape")        # close a menu / dialog left open
             time.sleep(0.3)
+            self._deepseek_cookie_banner()       # it covers the account row
+            self._open_deepseek_sidebar()        # collapsed sidebar: the account row is hidden
+            item = page.locator(".ds-dropdown-menu-option").filter(
+                has_text=re.compile(r"^\s*Settings\s*$", re.I)).first
+            icon = page.evaluate_handle(self._DS_ACCOUNT_ICON_JS).as_element()
+            if icon is None:
+                self._deepseek_debug_shot("no account menu icon")
+                return False
+            # the menu opens on a click of the ⋯ icon; some layouts need the whole account row
+            # or a real mouse click at the icon
+            row = icon.evaluate_handle("e => e.closest('div:has(.ds-icon)') || e.parentElement").as_element()
+            tries = [("⋯ icon", lambda: icon.click(timeout=3000)),
+                     ("account row", lambda: row.click(timeout=3000) if row else None),
+                     ("mouse at ⋯", lambda: self._mouse_click(icon))]
+            opened = False
+            for _name, click in tries:
+                try:
+                    click()
+                    item.wait_for(state="visible", timeout=2500)
+                    opened = True
+                    break
+                except Exception:
+                    page.keyboard.press("Escape")
+                    time.sleep(0.3)
+            if not opened:
+                self._deepseek_debug_shot("account menu did not open")
+                return False
+            item.click(timeout=3000)
+            self._ds_button("Data").first.wait_for(state="visible", timeout=5000)
+            return True
+        except Exception as e:
+            self._deepseek_debug_shot(str(e).splitlines()[0][:120])
+            return False
+
+    def _mouse_click(self, el):
+        box = el.bounding_box()
+        if box:
+            self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+    def _deepseek_cookie_banner(self):
+        """DeepSeek's "Cookie Settings" box sits at the bottom-left, over the account row:
+        answer it (Necessary cookies only) so the ⋯ menu can be clicked."""
+        try:
+            for name in ("Necessary cookies only", "Accept all cookies"):
+                b = self.page.get_by_text(name, exact=True)
+                if b.count() and b.first.is_visible():
+                    b.first.click(timeout=2000)
+                    time.sleep(0.5)
+                    return
         except Exception:
             pass
-        opened_menu = self._click_first(cfg.get("profile_menu"), timeout=2000)
-        if not opened_menu:
-            # JS: click the last button in the sidebar (usually account ⋯)
+
+    def _open_deepseek_sidebar(self):
+        """Open DeepSeek's left sidebar when it is collapsed: the account row with the ⋯ menu
+        is hidden then. The toggle is the first small button at the top-left."""
+        try:
+            shown = self.page.evaluate("""() => Array.from(document.querySelectorAll('body *')).some(e =>
+                !e.children.length && /^New chat$/i.test((e.innerText || '').trim())
+                && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().x < 400)""")
+            if shown:
+                return
+            for el in self.page.locator(".ds-button--icon").all()[:6]:
+                b = el.bounding_box()
+                if b and b["x"] < 150 and b["y"] < 80:
+                    el.click(timeout=1500)
+                    time.sleep(0.8)
+                    print("    deepseek: opened the collapsed sidebar")
+                    return
+        except Exception:
+            pass
+
+    def _deepseek_debug_shot(self, why):
+        """Say why Settings could not be opened and keep a screenshot to look at."""
+        path = Path(tempfile.gettempdir()) / "autobid_deepseek_settings.png"
+        try:
+            self.page.screenshot(path=str(path))
+            where = f" - screenshot: {path}"
+        except Exception:
+            where = ""
+        print(f"    ! deepseek: could not open Settings ({why}){where}")
+
+    def _close_deepseek_settings(self):
+        for _ in range(3):
             try:
-                opened_menu = bool(self.page.evaluate(
-                    """() => {
-                      const aside = document.querySelector('aside, [class*="sidebar"]') || document.body;
-                      const buttons = Array.from(aside.querySelectorAll('button, [role=button]'));
-                      const btn = buttons[buttons.length - 1];
-                      if (!btn) return false;
-                      btn.click();
-                      return true;
-                    }"""
-                ))
+                if not self.page.locator("[role=dialog]").count():
+                    return
+                self.page.keyboard.press("Escape")
                 time.sleep(0.4)
             except Exception:
-                opened_menu = False
-        if not self._click_first(cfg.get("settings_item"), timeout=2500):
-            # Sometimes Settings is a plain text node
-            try:
-                self.page.get_by_text("Settings", exact=True).last.click(timeout=2000)
-            except Exception:
-                return False
-        time.sleep(0.6)
-        return True
+                return
 
     def _clear_deepseek_via_settings(self) -> bool:
-        """Settings → Data → Delete all → confirm 'Delete all chats'. True if sidebar empty."""
-        cfg = PROVIDERS["deepseek"]
+        """Settings -> Data -> Delete all -> confirm "Delete all chats". True when the sidebar
+        lists no chat afterwards."""
         if not self._open_deepseek_settings():
-            print("    ! deepseek: could not open Settings")
             return False
-        # Data tab
-        self._click_first(cfg.get("settings_data_tab"), timeout=2500)
-        time.sleep(0.5)
-        # Click Delete all next to "Delete all chats"
-        clicked = self._click_first(cfg.get("delete_all_chats"), timeout=2500)
-        if not clicked:
-            try:
-                clicked = bool(self.page.evaluate(
-                    """() => {
-                      const label = Array.from(document.querySelectorAll('*')).find(el =>
-                        /Delete all chats/i.test((el.innerText || '').trim())
-                        && (el.innerText || '').trim().length < 40);
-                      if (!label) return false;
-                      let row = label;
-                      for (let i = 0; i < 6 && row; i++) {
-                        const btn = Array.from(row.querySelectorAll('button'))
-                          .find(b => /Delete/i.test(b.innerText || ''));
-                        if (btn) { btn.click(); return true; }
-                        row = row.parentElement;
-                      }
-                      return false;
-                    }"""
-                ))
-            except Exception:
-                clicked = False
-        if not clicked:
-            print("    ! deepseek: 'Delete all' button not found in Settings → Data")
-            try:
-                self.page.keyboard.press("Escape")
-            except Exception:
-                pass
-            return False
-        time.sleep(0.5)
-        # Confirm: button text is usually "Delete all chats"
-        confirmed = self._click_first(cfg.get("delete_confirm"), timeout=3000)
-        if not confirmed:
-            try:
-                self.page.get_by_role("button", name=re.compile(
-                    r"Delete all chats|Delete all|Confirm", re.I)).last.click(timeout=2500)
-                confirmed = True
-            except Exception:
-                confirmed = False
-        if not confirmed:
-            print("    ! deepseek: confirm dialog for Delete all chats not clicked")
-            return False
-        time.sleep(1.2)
         try:
-            self.page.keyboard.press("Escape")
-            time.sleep(0.3)
-            self.page.keyboard.press("Escape")
-        except Exception:
-            pass
-        self._dismiss_overlays()
-        time.sleep(0.6)
-        empty = self._deepseek_history_empty()
-        if empty:
-            print("    deepseek: Settings → Delete all chats succeeded")
-        else:
-            print("    ! deepseek: Delete all clicked but sidebar still has chats")
-        return empty
+            # Step 3: Data
+            self._ds_button("Data").first.click(timeout=3000)
+            # Step 4: Delete all (next to "Delete all chats")
+            delete_all = self._ds_button("Delete all").first
+            delete_all.wait_for(state="visible", timeout=4000)
+            delete_all.click(timeout=3000)
+            # the confirm dialog: Cancel | Delete all chats
+            confirm = self._ds_button("Delete all chats", ".ds-modal-content__footer").last
+            confirm.wait_for(state="visible", timeout=4000)
+            confirm.click(timeout=3000)
+            confirm.wait_for(state="hidden", timeout=8000)
+        except Exception as e:
+            print(f"    ! deepseek: Settings -> Data -> Delete all failed ({str(e).splitlines()[0][:120]})")
+            self._close_deepseek_settings()
+            return False
+        self._close_deepseek_settings()
+        for _ in range(20):                       # the sidebar empties a moment later
+            if self._deepseek_history_empty():
+                print("    deepseek: deleted all chats (Settings -> Data -> Delete all)")
+                return True
+            time.sleep(0.5)
+        print(f"    ! deepseek: Delete all clicked but the sidebar still lists "
+              f"{self._deepseek_chat_count()} chat(s)")
+        return False
 
     def _delete_one_deepseek_sidebar_chat(self) -> bool:
         """Hover first sidebar chat → ⋯ → Delete → Delete chat."""
@@ -1134,6 +1289,13 @@ class WebAI:
         Shared by Ashby + Greenhouse. Runs once per WebAI instance.
         """
         if self._history_cleared:
+            return
+        if self.provider == "chatgpt" and self.page is not None and not self.page.is_closed():
+            self._history_cleared = True
+            n = self._chatgpt_chat_count()
+            if n > 0:
+                print(f"    chatgpt: clearing chat history ({n} chats in sidebar) …")
+                self._clear_chatgpt_via_settings()
             return
         if self.provider != "deepseek":
             self._history_cleared = True
@@ -1361,6 +1523,8 @@ class WebAI:
         # ChatGPT's Lexical editor: keyboard.insert_text keeps the full multiline prompt;
         # Playwright fill() often collapses it or waits 30s on a covered node.
         inserted = False
+        if self.provider == "chatgpt" and self._paste_in_chunks(box, prompt):
+            return
         try:
             self.page.keyboard.insert_text(prompt)
             inserted = True
@@ -1402,6 +1566,36 @@ class WebAI:
                 f"(got {len(got)} chars, prompt {len(prompt)} chars) - "
                 f"dismiss any ChatGPT popup in the bot Chrome and retry")
 
+    _PASTE_JS = """(el, text) => {
+        el.focus();
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));
+    }"""
+    _CLEAR_JS = "el => { el.focus(); document.execCommand('selectAll'); document.execCommand('delete'); }"
+
+    def _paste_in_chunks(self, box, prompt, size=3000):
+        """ChatGPT: paste the prompt in 3,000-char pieces (~2s for 60k chars; typing it took
+        ~70s). One big paste becomes a 'Pasted text' file attachment, small pieces stay text.
+        False (composer cleared) when the text did not arrive whole - the caller types it."""
+        if box.evaluate("el => el.isContentEditable") is not True:
+            return False
+        try:
+            for i in range(0, len(prompt), size):
+                box.evaluate(self._PASTE_JS, prompt[i:i + size])
+            time.sleep(0.4)
+            got = len(self._composer_text(box))
+            if got >= len(prompt.strip()) * 0.97:
+                return True
+            print(f"    chatgpt: paste gave {got:,} of {len(prompt):,} chars - typing it instead")
+        except Exception as e:
+            print(f"    chatgpt: paste failed ({str(e).splitlines()[0][:80]}) - typing it instead")
+        try:
+            box.evaluate(self._CLEAR_JS)
+        except Exception:
+            pass
+        return False
+
     def _click_send(self, cfg):
         self._dismiss_overlays()
         send = self._first(cfg["send"], timeout=8)
@@ -1429,10 +1623,12 @@ class WebAI:
         except Exception:
             return False
 
-    def _send_and_wait(self, prompt, box=None):
+    def _send_and_wait(self, prompt, box=None, same_thread=False):
+        """same_thread=True: a follow-up in the open thread - never switch tab / open a new
+        chat (that would lose the resume the AI just wrote)."""
         cfg = PROVIDERS[self.provider]
         # never type into the page while a login dialog is up
-        if self._login_wall() or box is None:
+        if self._login_wall() or (box is None and not same_thread):
             box = self._wait_until_logged_in()
         self._dismiss_overlays()
         before_ans = self._count(self._answers())
@@ -1442,17 +1638,30 @@ class WebAI:
         if box is None:
             raise RuntimeError(f"{self.provider} chat box not found (are you logged in?)")
 
+        t0 = time.time()
         try:
             self._fill_composer(box, prompt)
         except RuntimeError:
-            # one recovery: new chat page + try again
-            self._open_new_chat()
-            box = self._chat_ready() or self._first(cfg["input"], timeout=15)
-            if box is None:
-                raise
-            self._fill_composer(box, prompt)
+            if same_thread:
+                # stay in this thread: close popups, re-find the composer, try once more
+                self._dismiss_overlays()
+                time.sleep(1)
+                box = self._chat_ready() or self._first(cfg["input"], timeout=10)
+                if box is None:
+                    raise
+                self._fill_composer(box, prompt)
+            else:
+                # one recovery: new chat page + try again
+                self._open_new_chat()
+                box = self._chat_ready() or self._first(cfg["input"], timeout=15)
+                if box is None:
+                    raise
+                self._fill_composer(box, prompt)
         if not self._click_send(cfg):
             raise RuntimeError(f"{self.provider} send button not found")
+        print(f"    {self.provider}: prompt sent ({len(prompt):,} chars, {time.time() - t0:.0f}s) "
+              f"- waiting for the answer ...")
+        t_sent = time.time()
 
         # confirm the prompt actually left the composer (user bubble or empty box)
         end = time.time() + ANSWER_TIMEOUT_MIN * 60
@@ -1512,8 +1721,11 @@ class WebAI:
             if text != last:
                 last, stable_since = text, time.time()
             elif text and text.strip() and not busy and time.time() - stable_since > (2 if saw_busy else 4):
+                self._have_chat = True     # an answer is on the page: this thread is open
+                print(f"    {self.provider}: answered in {time.time() - t_sent:.0f}s")
                 return text
         if last and last.strip():
+            self._have_chat = True
             return last
         raise RuntimeError(f"{self.provider} answer did not finish in {ANSWER_TIMEOUT_MIN} min")
 
@@ -1737,6 +1949,8 @@ def coerce_keyed_json(text, required_keys=()):
     raw = extract_json(text, preferred_keys=keys)
     if raw is None:
         return None
-    if not keys:
+    if not keys or not all(k.isdigit() for k in keys):
+        # named keys (the resume JSON: work / skills / highlights are lists of objects):
+        # keep the structure - flattening to text lost every tailored job bullet
         return raw if isinstance(raw, dict) else None
     return normalize_keyed_answers(raw, keys)

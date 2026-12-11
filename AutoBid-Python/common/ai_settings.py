@@ -41,8 +41,7 @@ PROVIDERS = {
     "deepseek": "DeepSeek web (RISKY: free accounts often banned — prefer Claude Code or API)",
 }
 CLI_PROVIDERS = {"claude_code", "cursor", "cursor_auto"}
-# Paid API with your own key. The keys are Resume Builder's settings in Supabase
-# (claude_api_key / openai_api_key), shared with the web app and the Chrome extension.
+# Paid API with your own key, saved in this bot's ai_settings-<bot>.json (AI tab).
 API_PROVIDERS = {"claude_api": "anthropic", "openai_api": "openai"}
 KEY_SETTINGS = {"claude_api": "claude_api_key", "openai_api": "openai_api_key"}
 # Chat web pages: no model picker (the page's own model is used).
@@ -51,8 +50,7 @@ WEB_PROVIDERS = {"chatgpt", "claude", "deepseek"}
 NO_BROWSER = CLI_PROVIDERS | set(API_PROVIDERS)
 
 # Suggestions shown in the model box; any other model name can be typed in.
-# "" = the platform's default model (for the API platforms: the model chosen in Resume
-# Builder Settings, else claude-opus-5-5 / gpt-5).
+# "" = the platform's default model (for the API platforms: claude-opus-5-5 / gpt-5).
 MODELS = {
     "claude_code": ["", "opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5-5",
                     "claude-haiku-5-5", "claude-fable-5-2"],
@@ -139,37 +137,74 @@ def make_ai(task, context=None, provider=None, model=None):
     return WebAI(provider or p, context, model=m if model is None else model, task=task)
 
 
-# ---------------------------------------------------------------- API keys (Supabase settings)
+# ---------------------------------------------------------------- API keys (this bot only)
+# Saved in api_keys-<bot>.json next to ai_settings-<bot>.json ({"api_keys": {...}, "proxy": ""}).
+# That file is git-ignored (secrets) and read by no other app. The first time, the keys
+# Resume Builder had saved on this PC are copied in once.
+
+def keys_path():
+    return ROOT / f"api_keys-{_bot_key() or 'shared'}.json"
+
+
+def _load_keys():
+    path = keys_path()
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        raise RuntimeError(f"{path.name} is not valid JSON ({e})") from e
+    data = {"api_keys": {p: "" for p in KEY_SETTINGS}, "proxy": ""}
+    s = load()
+    if "api_keys" in s:          # an earlier version kept them in ai_settings-<bot>.json
+        data = {"api_keys": s.pop("api_keys") or {}, "proxy": s.pop("proxy", "") or ""}
+        save(s)
+    else:
+        try:
+            import supabase_db as supa
+            rows = supa.request("GET", "settings", {"select": "key,value", "key": supa.in_list(
+                list(KEY_SETTINGS.values()) + ["claude_proxy", "proxy_enabled"])}) or []
+            saved = {r["key"]: (r["value"] or "").strip() for r in rows}
+            data["api_keys"] = {p: saved.get(k, "") for p, k in KEY_SETTINGS.items()}
+            if saved.get("proxy_enabled") != "0":
+                data["proxy"] = saved.get("claude_proxy", "")
+        except Exception:
+            pass
+    _save_keys(data)
+    return data
+
+
+def _save_keys(data):
+    keys_path().write_text(json.dumps(data, indent=2), encoding="utf-8")
+
 
 def load_api_keys():
-    """{"claude_api": key, "openai_api": key} from Resume Builder settings ("" = not set)."""
-    import supabase_db as supa
-    rows = supa.request("GET", "settings", {"select": "key,value",
-                                            "key": supa.in_list(list(KEY_SETTINGS.values()))}) or []
-    saved = {r["key"]: (r["value"] or "").strip() for r in rows}
-    return {p: saved.get(k, "") for p, k in KEY_SETTINGS.items()}
+    """{"claude_api": key, "openai_api": key} of this bot ("" = not set)."""
+    keys = _load_keys().get("api_keys") or {}
+    return {p: keys.get(p, "") for p in KEY_SETTINGS}
 
 
-def save_api_keys(keys):
-    """Save {"claude_api": key, "openai_api": key} (only the given ones) for every app."""
-    import supabase_db as supa
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    rows = [{"key": KEY_SETTINGS[p], "value": (v or "").strip(), "updated_at": now}
-            for p, v in keys.items() if p in KEY_SETTINGS]
-    if rows:
-        supa.upsert("settings", rows, "key")
+def api_proxy():
+    """The proxy for API calls ("" = none), saved with this bot's keys."""
+    return _load_keys().get("proxy") or ""
+
+
+def save_api_keys(keys, proxy=None):
+    """Save {"claude_api": key, "openai_api": key} (only the given ones) for THIS bot."""
+    data = _load_keys()
+    data["api_keys"] = {**(data.get("api_keys") or {}),
+                        **{p: (v or "").strip() for p, v in keys.items() if p in KEY_SETTINGS}}
+    if proxy is not None:
+        data["proxy"] = proxy.strip()
+    _save_keys(data)
 
 
 def api_key_problem(provider):
     """None when the API platform can be used, else a short reason."""
     if provider not in API_PROVIDERS:
         return None
-    try:
-        if not load_api_keys().get(provider):
-            return f"no {PROVIDERS[provider].split(' (')[0]} key saved - add it in the app's AI tab"
-    except Exception as e:
-        return f"could not read the API key from Supabase ({str(e)[:120]})"
+    if not load_api_keys().get(provider):
+        return f"no {PROVIDERS[provider].split(' (')[0]} key saved - add it in the app's AI tab"
     return None
 
 

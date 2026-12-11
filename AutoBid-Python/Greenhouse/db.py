@@ -85,6 +85,11 @@ def connect():
     if "prepared" not in qcols:
         # per-job answer written by "Prepare answers" (JSON); Apply uses it first
         conn.execute("ALTER TABLE questions ADD COLUMN prepared TEXT")
+    try:   # remote jobs only: Hybrid / On-site jobs still open for bidding -> 'skipped'
+        import remote
+        remote.skip_not_remote(conn)
+    except Exception as e:
+        print(f"  ! could not check remote / hybrid jobs: {str(e)[:120]}")
     return conn
 
 
@@ -189,6 +194,11 @@ def set_status(conn, job_id, status, note=None):
         "WHERE id=?",
         (status, now(), note, status, now(), job_id))
     conn.commit()
+    try:   # keep the Supabase resumes row (bot_status / applied_at) in sync
+        import resume_cloud
+        resume_cloud.update_status(conn, job_id)
+    except Exception:
+        pass
 
 
 def applied_orgs(conn):

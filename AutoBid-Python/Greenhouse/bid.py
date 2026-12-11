@@ -5,7 +5,9 @@
 
 Flow (from your screenshots):
   1. Open remembered Apply link (Picture 3)
-  2. Fill First/Last/Email/Phone + other fields from Answers / My profile
+  2. The AI writes the tailored resume JSON (PDF + Word, saved to the DB); on the form,
+     First/Last/Email/Phone come from My profile and every other field is answered by the
+     AI in one call from that resume JSON (no answer bank)
   3. Delete the pre-uploaded base resume (X) and upload the AI-tailored PDF (Picture 4)
   4. Click Submit application
   5. If Greenhouse shows the 8-character email security code step, read it from
@@ -15,13 +17,14 @@ Apply always opens TWO Playwright Chromes: Greenhouse bid + mail (Gmail).
 """
 import argparse
 import json
-import re
 import sys
 import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+import ai_answers
+import remote
 import ai_fill
 import answers as bank_mod
 import db
@@ -32,7 +35,8 @@ from config import (BATCH_SIZE, BATCH_WAIT_MIN, TAILORED_RESUME,
                     stop_requested, wait_while_paused)
 from mail_code import MAIL_LABEL, normalize_provider, wait_mail_login
 from notify import notify
-from resume import make_cover_letter, make_resume
+from resume import (make_cover_letter, render_resume, resume_for_answers, resume_is_current,
+                    write_resume_json)
 import ai_settings
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -49,108 +53,124 @@ def load_jobs(conn, ids):
         ids).fetchall()
 
 
-def tailored_resume(conn, ai, job):
+def reusable_resume(job):
+    """The resume PDF made earlier for this job (a retry), or None when there is none or it
+    shows another name / email / phone than My profile now."""
     if job["resume_path"] and Path(job["resume_path"]).is_file():
-        print(f"    resume: reusing {job['resume_path']}")
-        return job["resume_path"]
-    print(f"    writing tailored resume with {ai.provider} ...")
+        if resume_is_current(job["resume_path"]):
+            print(f"    resume: reusing {job['resume_path']}")
+            return job["resume_path"]
+        print("    resume: made before My profile changed (other name / email / phone) - writing it again")
+    return None
+
+
+def save_resume(conn, ai, job, written):
+    """Render the resume JSON the AI wrote as PDF + Word and save it (local DB + Supabase)."""
     started = time.time()
-    pdf = make_resume(ai, db.job_for_ai(job), source="greenhouse")
+    pdf = render_resume(ai, db.job_for_ai(job), written, source="greenhouse")
     model = (getattr(ai, "last_model", None) or ai.model or "")
     db.set_resume(conn, job["id"], pdf, ai_provider=ai.provider, ai_model=model)
-    print(f"    resume ready in {time.time() - started:.0f}s: {pdf}")
+    print(f"    resume PDF + Word ready in {time.time() - started:.0f}s: {pdf}")
     return pdf
 
 
-def write_essays(ai, job, items):
-    """Fill missing String / LongText answers with one AI call per job. Mutates items.
+def tailored_resume(conn, ai, job):
+    """The job's tailored resume PDF: made once, reused on a retry."""
+    pdf = reusable_resume(job)
+    if pdf:
+        return pdf
+    print(f"    writing tailored resume with {ai.provider} ...")
+    return save_resume(conn, ai, job, write_resume_json(ai, db.job_for_ai(job)))
 
-    Same idea as Ashby: Answers filter “✓ all (ready to apply)” includes jobs whose
-    only gaps are AI-writable text. Without this, salary / mailing / essays stay blank
-    and Greenhouse validation fails after Submit.
-    """
-    todo = [i for i in items if bank_mod.ai_writable(i)]
+
+def _options(q):
+    raw = _qget(q, "options") or "[]"
+    try:
+        opts = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        opts = []
+    return [str(o.get("label") or o.get("value") or "") if isinstance(o, dict) else str(o)
+            for o in opts or []]
+
+
+def question_field(q):
+    """A collected Greenhouse question -> the field shape common/ai_answers.py asks about."""
+    qtype = _qget(q, "type") or "String"
+    options = ["Yes", "No"] if qtype == "Boolean" else _options(q)
+    kind = {"Boolean": "select", "ValueSelect": "select", "MultiValueSelect": "checkbox",
+            "LongText": "textarea"}.get(qtype, "text")
+    if kind in ("select", "checkbox") and not options:
+        kind = "text"
+    return {"label": _qget(q, "title") or _qget(q, "path"), "kind": kind, "options": options,
+            "required": bool(_qget(q, "required")), "hint": (_qget(q, "description") or "").strip()}
+
+
+def answer_questions(ai, job, items, bank, pdf=None, thread=False, resume_data=None):
+    """Step 2 of a bid, BEFORE the job page opens: ONE AI call (in the resume's chat thread
+    when thread=True) answers every collected question that is not a My profile field.
+    Returns {("path"|"title", key): (value, multi)} for ai_fill to match to the live form."""
+    todo = [i for i in items if i.get("source") == "AI" and _qget(i["q"], "type") != "File"]
     if not todo:
-        return
+        if thread and ai is not None:
+            ai.finish_web_chat()     # nothing to ask: close the resume's chat thread
+        return {}
     if ai is None:
-        raise RuntimeError("AI is not set up, but this job needs text answers written")
-    print(f"    writing {len(todo)} text/essay answer(s) with {ai.provider} ...")
-    started = time.time()
-    job_info = db.job_for_ai(job)
+        raise RuntimeError("AI is not set up, but this job has questions the AI must answer")
+    fields = [question_field(i["q"]) for i in todo]
+    got, missing = ai_answers.ask(
+        ai, fields, db.job_for_ai(job), bank=bank, pdf=pdf, site="Greenhouse",
+        known=ai_answers.known_answers(items, lambda it: _qget(it["q"], "title")),
+        thread=thread, resume_data=resume_data)
+    for m in missing:
+        print(f"    ! AI: {m} - asked again on the form")
+    pre = {}
+    for n, val in got.items():
+        q = todo[n]["q"]
+        ans = (val, fields[n]["kind"] == "checkbox")
+        path = (_qget(q, "path") or "").strip().lower()
+        if path:
+            pre[("path", path)] = ans
+        title = _ntitle(_qget(q, "title"))
+        if title:
+            pre.setdefault(("title", title), ans)
+    return pre
+
+
+def ask_fields(ai, job, fields, items, bank, pdf):
+    """Ask the AI about live form fields that are still empty, in ONE call, based on the
+    tailored resume.json written for this job. Returns (plan [(f, value, multi)], problems)."""
+    asked = [dict(f, required=True) for f in fields]
+    print(f"    {len(asked)} required field(s) still empty: "
+          + "; ".join(f["label"][:40] for f in asked[:5]))
+    if ai is None:
+        return [], [f"{f['label'][:50]} (no answer, no AI set up)" for f in asked]
     try:
-        from resume import settings as resume_settings, job_block
-        profile = json.dumps(resume_settings()["base"], indent=2, ensure_ascii=False)
-        job_txt = job_block(job_info)
-    except Exception:
-        profile = json.dumps({k: v for k, v in (job_info or {}).items() if k != "jd"},
-                             ensure_ascii=False)
-        job_txt = (
-            f"Role: {job_info.get('role')}\nCompany: {job_info.get('company')}\n"
-            f"<job_description>\n{(job_info.get('jd') or '')[:6000]}\n</job_description>"
-        )
-    try:
-        from web_ai import PROVIDERS
-        if ai.provider in PROVIDERS and len(profile) > 12000:
-            profile = profile[:12000] + "\n…[profile truncated]"
-        if ai.provider in PROVIDERS and len(job_txt) > 7000:
-            job_txt = job_txt[:7000] + "\n…[job truncated]"
-    except Exception:
-        pass
-
-    q_lines = []
-    keys = [str(n) for n in range(len(todo))]
-    for n, item in enumerate(todo):
-        q = item["q"]
-        qtype = q["type"] if not hasattr(q, "get") else (q.get("type") or "String")
-        title = q["title"] if not hasattr(q, "get") else (q.get("title") or "")
-        desc = ""
-        try:
-            desc = (q["description"] or "").strip()
-        except Exception:
-            desc = (q.get("description") or "").strip() if hasattr(q, "get") else ""
-        tip = ("1-2 short sentences or a phrase" if qtype == "String"
-               else "a short essay, about 80-180 words, first person")
-        if re.search(r"salary|compensation|pay", title or "", re.I):
-            tip = "a concrete salary figure or range with currency (e.g. 120000 USD or $120k)"
-        if re.search(r"address|mailing", title or "", re.I):
-            tip = "a full mailing address from the profile if present; otherwise a plausible US address format"
-        note = f"\n   hint under the question: {desc}" if desc else ""
-        q_lines.append(
-            f'{n}. key="{n}" [{qtype}] {title}{note}\n   write: {tip}')
-
-    example = "{" + ", ".join(f'"{k}": "your answer for question {k}"' for k in keys) + "}"
-    prompt = (
-        "You are filling a Greenhouse job application form for the candidate below. Write "
-        "truthful, specific answers that fit THIS job. Do not invent employers, degrees, dates, "
-        "URLs or contact details that are not in the profile; for LinkedIn/GitHub/website/phone/"
-        "email/address/salary questions use the profile values when present. "
-        "Do not refuse; answer every question.\n\n"
-        f"<candidate_profile>\n{profile}\n</candidate_profile>\n\n"
-        f"{job_txt}\n\n"
-        "<questions>\n" + "\n".join(q_lines) + "\n</questions>\n\n"
-        "Reply with ONLY one JSON object inside a ```json code block.\n"
-        f"Required keys (strings): {', '.join(keys)}\n"
-        f"Exact shape:\n{example}\n"
-        "Do not use an array. Do not nest objects. Do not use question titles as keys. "
-        "No text before or after the JSON."
-    )
-    data = ai.ask_json(prompt, required_keys=keys)
-    for n, item in enumerate(todo):
-        text = data.get(str(n))
-        q = item["q"]
-        title = (q["title"] if isinstance(q, dict) else q["title"]) or ""
-        if not isinstance(text, str) or not text.strip():
-            raise RuntimeError(f"AI returned no answer for: {title[:60]}")
-        item["value"] = text.strip()
-        item["missing"] = False
-        item["source"] = f"AI ({ai.provider})"
-        print(f"      · {title[:55]}: {text.strip()[:70].replace(chr(10), ' ')}"
-              + ("…" if len(text.strip()) > 70 else ""))
-    print(f"    essays ready in {time.time() - started:.0f}s")
+        got, missing = ai_answers.ask(
+            ai, asked, db.job_for_ai(job), bank=bank, pdf=pdf, site="Greenhouse",
+            known=ai_answers.known_answers(items, lambda it: _qget(it["q"], "title")))
+    except Exception as e:
+        return [], [f"AI did not answer: {str(e).splitlines()[0][:200]}"]
+    plan = [(fields[n], v, fields[n]["kind"] == "checkbox" and not fields[n].get("single"))
+            for n, v in got.items()]
+    return plan, missing
 
 
-def _blocking_non_ai(items):
-    return [i for i in bank_mod.blocking(items) if not bank_mod.ai_writable(i)]
+def fill_gaps(page, conn, ai, job, items, bank, pdf):
+    """Right before Submit: required fields still empty on the live form go to the AI again
+    (tailored resume.json + questions) and are filled. Returns a problem text or None."""
+    fields = [f for f in gf.scan_form(page)
+              if f["required"] and not f["value"] and f["kind"] != "file" and f["label"]]
+    if not fields:
+        return None
+    plan, problems = ask_fields(ai, job, fields, items, bank, pdf)
+    failed = fill_plan(page, plan)
+    problems += [f"{x[:50]} (could not fill)" for x in failed]
+    page.wait_for_timeout(400)
+    left = [f["label"] for f in gf.scan_form(page)
+            if f["required"] and not f["value"] and f["kind"] != "file" and f["label"]]
+    if left:
+        return "no answer: " + "; ".join((problems or [x[:50] for x in left])[:4])
+    return None
 
 
 def _qget(q, key, default=""):
@@ -165,18 +185,6 @@ def _qget(q, key, default=""):
 
 def _ntitle(s):
     return gf.norm(str(s or "").strip().rstrip("?:*"))
-
-
-def _live_type(f):
-    """Answer-bank type for a field found only on the live form."""
-    if f["kind"] in ("select", "combobox"):
-        return "ValueSelect"
-    if f["kind"] == "radio":
-        yn = {o.strip().lower() for o in f["options"]}
-        return "Boolean" if yn <= {"yes", "no"} else "ValueSelect"
-    if f["kind"] == "checkbox":
-        return "Boolean" if f.get("single") else "MultiValueSelect"
-    return "LongText" if f["kind"] == "textarea" else "String"
 
 
 def _basics(profile):
@@ -194,97 +202,6 @@ def _basics(profile):
     }
 
 
-def plan_answers(fields, items, bank, profile):
-    """Pair every EMPTY live field with an answer (fields already filled by autofill or
-    MyGreenhouse are left alone).
-
-    Returns (plan, essays, missing, live_new):
-      plan     [(field, value, multi)]  ready to fill
-      essays   [(field, item)]          free-text answers the AI writes for this job
-      missing  [label]                  required, empty and no answer -> needs you
-      live_new [question dict]          required fields the stored API questions did not list
-    """
-    by_key, by_label = {}, {}
-    for f in fields:
-        for k in (f["id"], f["name"], (f["name"] or "").removesuffix("[]")):
-            if k:
-                by_key.setdefault(k.lower(), f)
-        if f["label"]:
-            by_label.setdefault(_ntitle(f["label"]), f)
-
-    def field_for(q):
-        path = (_qget(q, "path") or "").strip().lower()
-        if path and path in by_key:
-            return by_key[path]
-        t = _ntitle(_qget(q, "title"))
-        if not t:
-            return None
-        if t in by_label:
-            return by_label[t]
-        if len(t) >= 20:   # long questions: the page may cut or extend the label text
-            for lab, f in by_label.items():
-                if len(lab) >= 20 and (lab.startswith(t[:40]) or t.startswith(lab[:40])):
-                    return f
-        return None
-
-    plan, essays, missing, live_new, used = [], [], [], [], set()
-    for it in items:
-        q = it["q"]
-        f = field_for(q)
-        if f is None:
-            continue
-        used.add(f["key"])
-        if f["kind"] == "file" or f["value"] or _qget(q, "type") == "File":
-            continue   # files are swapped separately; filled fields stay as autofill left them
-        val = it.get("value")
-        if val == bank_mod.TAILORED_PLACEHOLDER:
-            continue
-        title = _qget(q, "title") or f["label"]
-        if bank_mod._is_empty(val):
-            if re.search(r"salary|compensation", title, re.I) and profile.get("salary"):
-                val = profile["salary"]
-            elif re.search(r"mailing address|home address|^address", title, re.I) \
-                    and profile.get("address"):
-                val = profile["address"]
-        if not bank_mod._is_empty(val):
-            plan.append((f, val, _qget(q, "type") == "MultiValueSelect"))
-        elif bank_mod.ai_writable(it):
-            essays.append((f, it))
-        elif it.get("missing") or _qget(q, "required"):
-            missing.append(title)
-
-    basics = _basics(profile)
-    with_answer = {_ntitle(e["question"]): e for e in bank["questions"]
-                   if not bank_mod._is_empty(e.get("answer"))}
-    for f in fields:
-        if f["key"] in used or f["kind"] == "file" or f["value"]:
-            continue
-        val = basics.get((f["id"] or "").lower()) or None
-        if val is None:
-            pkey = bank_mod.profile_key({"path": f["id"] or f["name"] or "", "title": f["label"]})
-            if pkey and pkey != "resume_file" and not bank_mod._is_empty(profile.get(pkey)):
-                val = profile[pkey]
-        if val is None and f["label"]:
-            e = with_answer.get(_ntitle(f["label"]))
-            if e:
-                val = e["answer"]
-        if val is not None:
-            plan.append((f, val, f["kind"] == "checkbox" and not f.get("single")))
-            continue
-        if not f["required"] or not f["label"]:
-            continue
-        qtype = _live_type(f)
-        q = {"title": f["label"], "type": qtype, "path": f["id"] or f["name"] or f["label"],
-             "required": True, "description": "", "options": f["options"]}
-        live_new.append(q)
-        it = {"q": q, "value": None, "missing": True, "source": "bank", "error": None}
-        if f["kind"] in ("text", "textarea") and bank_mod.ai_writable(it):
-            essays.append((f, it))
-        else:
-            missing.append(f["label"])
-    return plan, essays, missing, live_new
-
-
 def fill_plan(page, plan):
     """Fill the planned fields. Returns the labels that could not be filled."""
     failed = []
@@ -294,40 +211,6 @@ def fill_plan(page, plan):
         if not gf.fill_field(page, f, value, multi=multi):
             failed.append(f["label"] or f["id"])
     return failed
-
-
-def answer_empty_fields(page, conn, ai, job, items, bank):
-    """Scan the live form and answer only what is still empty.
-    Returns (fields, problem) - problem is None when every empty required field got an answer."""
-    fields = gf.scan_form(page)
-    profile = bank["profile"]
-    plan, essays, missing, live_new = plan_answers(fields, items, bank, profile)
-    if live_new:
-        # questions only the live form shows: keep them for the Answers tab (added, never
-        # replacing the API questions, whose types and options are better)
-        if db.add_questions(conn, job["id"], live_new):
-            conn.commit()
-            try:
-                new_keys = []
-                bank_mod.sync_bank(conn, bank, new_keys)
-                bank_mod.save_new_questions(bank, new_keys)
-            except Exception:
-                pass
-    if missing:
-        why = "; ".join(f"{m[:50]} (no answer)" for m in missing[:4])
-        return fields, f"missing answers: {why}"
-    if essays:
-        try:
-            write_essays(ai, job, [it for _, it in essays])
-        except Exception as e:
-            return fields, f"essays not written: {str(e).splitlines()[0][:200]}"
-        plan += [(f, it["value"], False) for f, it in essays]
-    print(f"    {len(plan)} empty field(s) to answer"
-          + (f" ({len(essays)} written by AI)" if essays else ""))
-    failed = fill_plan(page, plan)
-    if failed:
-        print(f"    ! could not fill: {'; '.join(x[:40] for x in failed[:5])}")
-    return fields, None
 
 
 def swap_files(page, fields, ai, job, pdf):
@@ -387,17 +270,25 @@ def board_apply_url(job) -> str:
     return raw
 
 
-def fill_form(page, conn, ai, job, items, bank, fill_mode="manual"):
-    """manual: saved answers only (+ AI essays). ai: one AI call for every empty field."""
-    if fill_mode == "ai":
-        return ai_fill.answer_empty_fields_ai(page, conn, ai, job, items, bank, _basics, fill_plan)
-    return answer_empty_fields(page, conn, ai, job, items, bank)
+def fill_form(page, conn, ai, job, items, bank, fill_mode="ai", pdf=None, pre=None):
+    """My profile fields straight from the profile; the answers written before the page
+    opened (pre, answer_questions); every other empty field is answered by the AI in ONE
+    call from the tailored resume JSON (ai_fill). No answer bank.
+    fill_mode is kept for old callers and ignored."""
+    return ai_fill.answer_empty_fields_ai(page, conn, ai, job, items, bank, _basics, fill_plan,
+                                          pdf=pdf, pre=pre)
 
 
 def apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_provider="gmail",
-              fill_mode="manual"):
-    print(f"\n- {job['title']}  ({job['company'] or job['org']})  [{job['id']}]"
-          + ("  [AI fill]" if fill_mode == "ai" else ""))
+              fill_mode="ai"):
+    """One bid:
+      1. AI chat: the tailored resume JSON
+      2. AI, SAME chat thread: the answers to the collected questions (+ Question prompt,
+         My profile); then the bot renders the resume as PDF + Word and saves it to the DB
+      3. open the job page; My profile fields from the profile, the answers from step 2;
+         a field step 2 did not know (only on the live form) -> one more AI call
+      4. upload the resume; a required field still empty -> the AI again; Submit"""
+    print(f"\n- {job['title']}  ({job['company'] or job['org']})  [{job['id']}]")
     apply_url = board_apply_url(job)
     if not apply_url:
         print("    ! no Apply link remembered — skip")
@@ -405,26 +296,47 @@ def apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_pro
         return "failed"
     print(f"    apply link: {apply_url}")
 
-    # Resolve tailored resume path into File items
-    pdf = None
+    def not_now(msg):
+        # an AI problem is not the job's fault: it stays 'ready' and is tried again
+        print(f"    ! {msg} (job stays ready)")
+        conn.execute("UPDATE jobs SET note=? WHERE id=?", (msg, job["id"]))
+        conn.commit()
+        return "skipped"
+
+    # 1) AI chat: the tailored resume JSON  2) SAME thread: the answers to the collected
+    # questions  3) bot: PDF + Word, saved to the DB  - all before the job page opens
+    bank = bank_mod.load_bank()
+    needs_resume = bool(TAILORED_RESUME) or any(
+        i.get("value") == bank_mod.TAILORED_PLACEHOLDER for i in items)
+    pdf = reusable_resume(job) if needs_resume else None
+    written = None
+    if needs_resume and not pdf:
+        print(f"    writing tailored resume JSON with {ai.provider} ...")
+        started = time.time()
+        try:
+            written = write_resume_json(ai, db.job_for_ai(job), keep_chat=True)
+        except Exception as e:
+            return not_now(f"resume not written: {str(e).splitlines()[0][:200]}")
+        print(f"    resume JSON written in {time.time() - started:.0f}s")
+    answer_error, pre = None, {}
+    try:
+        pre = answer_questions(ai, job, items, bank, pdf, thread=written is not None,
+                               resume_data=resume_for_answers(written) if written else None)
+    except Exception as e:
+        answer_error = e
+    finally:
+        if written is not None:
+            ai.finish_web_chat()     # the resume + answers thread is done (no-op if closed)
+    if written is not None:
+        try:
+            pdf = save_resume(conn, ai, job, written)
+        except Exception as e:
+            return not_now(f"resume PDF not made: {str(e).splitlines()[0][:200]}")
     for item in items:
         if item.get("value") == bank_mod.TAILORED_PLACEHOLDER:
-            try:
-                pdf = tailored_resume(conn, ai, job)
-                item["value"] = pdf
-            except Exception as e:
-                msg = f"resume not written: {str(e).splitlines()[0][:200]}"
-                print(f"    ! {msg} (job stays ready)")
-                conn.execute("UPDATE jobs SET note=? WHERE id=?", (msg, job["id"]))
-                conn.commit()
-                return "skipped"
-    if TAILORED_RESUME and not pdf:
-        # still make one even if questions table had no File row
-        try:
-            pdf = tailored_resume(conn, ai, job)
-        except Exception as e:
-            print(f"    ! resume: {e}")
-            return "skipped"
+            item["value"] = pdf
+    if answer_error is not None:
+        return not_now(f"answers not written: {str(answer_error).splitlines()[0][:200]}")
 
     def needs_you(why):
         print(f"    ! {why} — tab left open")
@@ -458,12 +370,15 @@ def apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_pro
         # 1) Focus the first input once so MyGreenhouse / Chrome autofill fills what it knows
         gf.prime_autofill(page)
         # 2) Answer only the fields that are still empty
-        bank = bank_mod.load_bank()
-        fields, problem = fill_form(page, conn, ai, job, items, bank, fill_mode)
+        fields, problem = fill_form(page, conn, ai, job, items, bank, fill_mode, pdf, pre)
         if problem:
             return needs_you(problem)
         # 3) Resume / cover letter: replace what autofill attached with the generated files
         problem = swap_files(page, fields, ai, job, pdf)
+        if problem:
+            return needs_you(problem)
+        # 4) Before Submit: a required field still empty goes to the AI again
+        problem = fill_gaps(page, conn, ai, job, items, bank, pdf)
         if problem:
             return needs_you(problem)
 
@@ -483,7 +398,9 @@ def apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_pro
         # Validation left us on the same URL (a field still empty): answer the empties, retry once
         if outcome == "unchanged" and _has_required_field_errors(page):
             print("    form still has required-field errors — filling empty fields + Submit again …")
-            _, problem = fill_form(page, conn, ai, job, items, bank, fill_mode)
+            _, problem = fill_form(page, conn, ai, job, items, bank, fill_mode, pdf, pre)
+            if not problem:
+                problem = fill_gaps(page, conn, ai, job, items, bank, pdf)
             if problem:
                 return needs_you(problem)
             page.wait_for_timeout(600)
@@ -525,6 +442,23 @@ def apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_pro
         return "needs_you"
 
 
+def check_watch(conn, watch):
+    """Tabs left for you (status 'needs_you'): when YOU finish one and Greenhouse shows its
+    confirmation, mark it applied and close it. A tab you close unfinished stays 'needs_you'."""
+    for job_id, (job, page) in list(watch.items()):
+        try:
+            if page.is_closed():
+                del watch[job_id]
+                continue
+            if gh.application_confirmed(page):        # /confirmation or "thank you for applying"
+                db.set_status(conn, job_id, "applied", "finished by you")
+                print(f"  ✓ applied (finished by you): {job['title']}")
+                page.close()
+                del watch[job_id]
+        except Exception:
+            pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -536,11 +470,10 @@ def main(argv=None):
     parser.add_argument("--model", help="AI model override")
     parser.add_argument("--mail", default="gmail", choices=["gmail", "outlook"],
                         help="mailbox that receives the Greenhouse security codes")
-    parser.add_argument("--fill", default="manual", choices=["manual", "ai"],
-                        help="manual: saved answers only; ai: the AI answers every empty field "
-                             "(using your saved answers, profile, resume and the job)")
+    parser.add_argument("--fill", default="ai", choices=["manual", "ai"],
+                        help="ignored: the AI always answers the fields (from the tailored resume)")
     args = parser.parse_args(argv)
-    ai_mode = args.fill == "ai"
+    ai_mode = True      # every non-profile field is answered by the AI (no answer bank)
 
     ids = list(args.job or [])
     if args.jobs_file:
@@ -554,23 +487,13 @@ def main(argv=None):
     if not jobs:
         sys.exit("No matching jobs in DB.")
 
-    bank = bank_mod.load_bank()
-    bank_mod.sync_bank(conn, bank)
+    bank = bank_mod.load_bank()     # only My profile is used: the AI answers the questions
 
-    # AI needed for tailored resumes and/or missing String/LongText answers
-    need_ai = bool(TAILORED_RESUME) or ai_mode
-    for job in jobs:
-        items = bank_mod.resolve_job(conn, job["id"], bank)
-        if any(bank_mod.ai_writable(i) for i in items):
-            need_ai = True
-            break
+    need_ai = True      # the tailored resume and the answers
     ai = None
     problem = ai_settings.api_key_problem(args.ai or ai_settings.get("resume")[0]) if need_ai else None
     if problem and ai_mode:
-        sys.exit(f"AI fill mode needs an AI: {problem} (AI tab), or switch Fill to Manual.")
-    if problem and need_ai:
-        print(f"Note: {problem} — will reuse existing resume_path when present; "
-              f"text answers still need AI or Answers/profile.")
+        sys.exit(f"Apply needs an AI for the resume and the answers: {problem} (AI tab).")
 
     applied = failed = needs = skipped = 0
     mail_provider = normalize_provider(args.mail)
@@ -625,6 +548,7 @@ def main(argv=None):
         # and after one successful application in this run, skip that company's other jobs.
         done_orgs = db.applied_orgs(conn)
         tried_orgs = set()   # companies already attempted in this run
+        watch = {}           # job id -> (job, tab) left for you: 'applied' once you finish it
         try:
             for n, job in enumerate(jobs, 1):
                 if wait_while_paused() or stop_requested():
@@ -632,6 +556,11 @@ def main(argv=None):
                     keep_open = True
                     break
                 org = (job["org"] or "").strip()
+                why = remote.job_reason(job)
+                if why:      # remote jobs only
+                    print(f"  skip {job['title']} ({job['company'] or org}): not remote ({why})")
+                    skipped += 1
+                    continue
                 if org in done_orgs:
                     print(f"  skip {job['title']} ({job['company'] or org}): "
                           f"already applied at this company")
@@ -648,19 +577,25 @@ def main(argv=None):
                 if bank_mod._is_empty(profile.get("email")) or (
                         bank_mod._is_empty(profile.get("name"))
                         and bank_mod._is_empty(profile.get("first_name"))):
-                    print(f"  ! fill Answers / My profile (name + email) before Apply")
+                    print("  ! fill My profile (name + email) before Apply")
                     keep_open = True
                     break
-                blocked = [] if ai_mode else _blocking_non_ai(items)   # AI mode: AI answers
-                if blocked:
-                    why = "; ".join(
-                        f"{_qget(i['q'], 'title')[:50]}" for i in blocked[:4])
-                    print(f"  skip {job['title']}: missing answers — {why}")
-                    skipped += 1
-                    continue
+                tabs_before = list(ctx.pages)
                 state = apply_one(
                     ctx, conn, ai, job, items, dry_run=args.dry_run, mail_page=mail_page,
-                    mail_provider=mail_provider, fill_mode=args.fill)
+                    mail_provider=mail_provider)
+                if state == "needs_you":
+                    # you may finish it: marked applied once Greenhouse confirms it
+                    for p in ctx.pages:
+                        if p not in tabs_before and not p.is_closed():
+                            watch[job["id"]] = (job, p)
+                if state in ("needs_you", "dry_run"):
+                    print("    tab kept open for you - going on with the next job")
+                try:   # web AI: back to its chat tab for the next bid; the kept tab stays behind
+                    if ai is not None and getattr(ai, "page", None) is not None and not ai.page.is_closed():
+                        ai.page.bring_to_front()
+                except Exception:
+                    pass
                 if state in ("applied", "needs_you"):
                     # needs_you = submitted or left open for you to finish: still one per company
                     tried_orgs.add(org)
@@ -735,6 +670,7 @@ def main(argv=None):
                     if not alive:
                         print("Greenhouse Chrome closed — wrapping up.")
                         break
+                    check_watch(conn, watch)
                     time.sleep(2)
             elif keep_open and not open_pages:
                 print("\nUnfinished bids, but no tabs left — closing browsers.")

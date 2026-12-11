@@ -9,3 +9,6 @@ resumes/
 .cache/
 .browser-profile/
 .browser-profile-*/
+# this bot only: API keys (secrets) and personal resume settings
+api_keys-*.json
+resume_settings-*.json

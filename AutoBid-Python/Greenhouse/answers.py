@@ -1,4 +1,4 @@
-"""Answer bank for MyGreenhouse (Supabase platform=greenhouse) + profile defaults."""
+"""Answer bank + My profile of the Greenhouse bot (Greenhouse/data/answer_bank.json, its own)."""
 import csv
 import json
 import re
@@ -8,10 +8,11 @@ from pathlib import Path
 
 import db
 from config import BASE_DIR, TAILORED_RESUME
-import supabase_db as supa
+import autobid_qbank as qbank
+import profile_fields as pf
 
 PLATFORM = "greenhouse"
-STORAGE_NAME = "the Greenhouse answer bank (Supabase)"
+STORAGE_NAME = "this bot's answer bank (data/answer_bank.json)"
 TAILORED_PLACEHOLDER = "<tailored resume>"
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -33,6 +34,8 @@ DEFAULT_PROFILE = {
     "sponsorship": "false",
     "resume_file": "",  # only when TAILORED_RESUME = False
 }
+# every bot asks for the same My profile fields (common/profile_fields.py), plus its own
+DEFAULT_PROFILE = {**pf.DEFAULT_PROFILE, **DEFAULT_PROFILE}
 
 PROFILE_BY_PATH = {
     "first_name": "first_name", "last_name": "last_name",
@@ -133,7 +136,31 @@ def profile_key(q):
     for pattern, key in PROFILE_BY_TITLE:
         if re.match(pattern, title, re.I):
             return key
-    return None
+    return _pf_match(q)
+
+def _pf_match(q):
+    """The shared My profile rules (common/profile_fields.py) for any question shape."""
+    if isinstance(q, dict):
+        title, qtype = q.get("title") or q.get("question") or "", q.get("type") or ""
+    else:
+        keys = q.keys()
+        title = (q["title"] if "title" in keys else "") or ""
+        qtype = (q["type"] if "type" in keys else "") or ""
+    return pf.match(title, qtype)
+
+
+def profile_answer(q, profile):
+    """(profile key, value) when My profile answers this question, else (None, None).
+    An empty profile field leaves the question to the answer bank / the AI, except the
+    core ones (name, email, phone, resume): a form is never sent without them."""
+    pkey = profile_key(q)
+    if not pkey:
+        return None, None
+    raw = pf.value(profile, pkey) if pkey in pf.DEFAULT_PROFILE else (profile or {}).get(pkey)
+    if _is_empty(raw) and pkey not in pf.CORE:
+        return None, None
+    return pkey, raw
+
 
 
 try:
@@ -175,9 +202,9 @@ def _fetch_questions():
 
 def _fetch_profile():
     profile = dict(DEFAULT_PROFILE)
-    for r in supa.select_all("autobid_profile", {"select": "key,value", "order": "key"}):
-        if r["key"] in DEFAULT_PROFILE:
-            profile[r["key"]] = "" if r["value"] is None else str(r["value"])
+    for k, v in qbank.fetch_profile(PLATFORM).items():
+        if k in DEFAULT_PROFILE:
+            profile[k] = "" if v is None else str(v)
     # derive first/last from name when empty
     name = (profile.get("name") or "").strip()
     if name and not profile.get("first_name"):
@@ -208,10 +235,9 @@ def save_bank(bank):
 
 
 def set_profile(values, bank=None):
-    payload = [{"key": k, "value": "" if v is None else str(v), "updated_at": _now()}
-               for k, v in values.items() if k in DEFAULT_PROFILE]
+    payload = {k: v for k, v in values.items() if k in DEFAULT_PROFILE}
     if payload:
-        supa.upsert("autobid_profile", payload, "key")
+        qbank.upsert_profile(payload, PLATFORM)
     if bank is None:
         return load_bank()
     bank["profile"] = _fetch_profile()
@@ -302,7 +328,7 @@ def sync_bank(conn, bank, new_keys=None):
         SELECT q.* FROM questions q JOIN jobs j ON j.id = q.job_id
         WHERE j.is_active=1 AND j.relevant=1 AND q.required=1 ORDER BY q.position""").fetchall()
     for q in rows:
-        if profile_key(q) or is_start_date_question(q["title"] or ""):
+        if profile_answer(q, bank.get("profile"))[0] or is_start_date_question(q["title"] or ""):
             continue
         s = stats.setdefault(q["bank_key"], {"row": q, "jobs": set()})
         s["jobs"].add(q["job_id"])
@@ -359,7 +385,11 @@ def resolve_all(conn, bank):
             for jid, rows in grouped.items()}
 
 
-def _resolve_rows(rows, bank, by_key):
+def _resolve_rows(rows, bank, by_key=None):
+    """My profile fields (name, email, phone, links, work authorization, ...) and the start
+    date are answered here; every other question is left for the AI (source 'AI'), which
+    answers the live form's fields in one call from the tailored resume JSON (ai_fill).
+    The answer bank is not used (by_key is kept for old callers and ignored)."""
     result = []
     profile = bank["profile"]
     for q in rows:
@@ -372,53 +402,28 @@ def _resolve_rows(rows, bank, by_key):
                 item["missing"] = True
             result.append(item)
             continue
-        prep = prepared_answer(q)
-        if prep is not None:
-            # written for THIS job by "Prepare answers" (edit it in the Answers tab)
-            item["value"], item["source"] = prep, "job (prepared)"
-            result.append(item)
-            continue
-        pkey = profile_key(q)
+        pkey, praw = profile_answer(q, profile)
         if pkey == "resume_file" and TAILORED_RESUME:
             item["value"], item["source"] = TAILORED_PLACEHOLDER, "tailored resume (AI)"
             result.append(item)
             continue
-        if pkey:
-            raw = profile.get(pkey)
-            # name → first/last helpers
-            if pkey == "first_name" and _is_empty(raw) and profile.get("name"):
-                raw = profile["name"].split(" ", 1)[0]
-            if pkey == "last_name" and _is_empty(raw) and profile.get("name"):
-                parts = profile["name"].split(" ", 1)
-                raw = parts[1] if len(parts) > 1 else ""
-            if pkey == "name" and _is_empty(raw):
-                raw = f"{profile.get('first_name','')} {profile.get('last_name','')}".strip()
-            if not _is_empty(raw):
-                item["value"], item["source"] = raw, f"profile.{pkey}"
-                result.append(item)
-                continue
-            # address / salary: empty profile → fall through to Answers bank / AI essays
-            if pkey in ("address", "salary"):
-                e = by_key.get(
-                    q.get("bank_key")
-                    or db.bank_key(q.get("title") or "", q.get("type") or "String"))
-                if e and not _is_empty(e.get("answer")):
-                    item["value"], item["source"] = e["answer"], "bank"
-                elif q.get("required"):
-                    item["missing"] = True
-                    item["source"] = "bank"  # AI-writable String/LongText
-                result.append(item)
-                continue
-            item["value"], item["source"] = raw, f"profile.{pkey}"
-            if q.get("required"):
-                item["missing"] = True
-        else:
-            e = by_key.get(q.get("bank_key") or db.bank_key(q.get("title") or "", q.get("type") or "String"))
-            if e and not _is_empty(e.get("answer")):
-                item["value"], item["source"] = e["answer"], "bank"
-            elif q.get("required"):
-                item["missing"] = True
-                item["source"] = "bank"
+        if not pkey:
+            item["source"] = "AI"
+            item["missing"] = bool(q.get("required"))
+            result.append(item)
+            continue
+        raw = praw
+        # name → first/last helpers
+        if pkey == "first_name" and _is_empty(raw) and profile.get("name"):
+            raw = profile["name"].split(" ", 1)[0]
+        if pkey == "last_name" and _is_empty(raw) and profile.get("name"):
+            parts = profile["name"].split(" ", 1)
+            raw = parts[1] if len(parts) > 1 else ""
+        if pkey == "name" and _is_empty(raw):
+            raw = f"{profile.get('first_name','')} {profile.get('last_name','')}".strip()
+        item["value"], item["source"] = raw, f"profile.{pkey}"
+        if _is_empty(raw) and q.get("required"):
+            item["missing"] = True
         result.append(item)
     return result
 
@@ -442,14 +447,19 @@ def blocking(items):
     return [i for i in items if i["missing"] or i.get("error")]
 
 
-def ai_writable(item):
-    """Missing free-form text/essay from the bank — Apply AI may write it per job.
+# My profile fields the AI must never make up: an empty one blocks the job
+CONTACT_KEYS = {"name", "first_name", "last_name", "email", "phone", "resume_file"}
 
-    Yes/no, city, multi-select, work-auth, etc. are NOT AI-writable even when the
-    Greenhouse API stored them as String (those show as “missing answers”).
-    """
-    return (item["missing"] and not item.get("error") and item.get("source") == "bank"
-            and is_ai_text_question(item["q"]))
+
+def ai_writable(item):
+    """A question the AI answers for this job: every non-profile question, and an empty
+    profile field that is not contact data (salary, address, ...)."""
+    src = item.get("source") or ""
+    if src == "AI":
+        return bool(item["missing"] or item.get("error"))
+    if src.startswith("profile."):
+        return bool(item["missing"]) and src.split(".", 1)[1] not in CONTACT_KEYS
+    return False
 
 
 def _parse_backup_answer(raw):

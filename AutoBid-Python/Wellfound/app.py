@@ -19,6 +19,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from config import BASE_DIR, BATCH_SIZE, PAUSE_FLAG, STOP_FLAG, VERIFY_FLAG
 import answers as bank_mod
+import profile_fields as pf
 import db
 
 PY = sys.executable.replace("pythonw.exe", "python.exe")
@@ -124,27 +125,16 @@ class App(tk.Tk):
     def _answers_tab(self):
         tab = ttk.Frame(self.tabs, padding=8)
         self.tabs.add(tab, text="  Answers  ")
-        box = ttk.LabelFrame(tab, text="  My profile (Wellfound apply form — Picture 5)  ", padding=10)
-        box.pack(fill="x")
-        self.p_entries = {}
-        fields = [
-            ("name", "Full Name"), ("email", "Email"), ("password", "Password (Wellfound account)"),
-            ("phone", "Phone"), ("location", "Location"),
-            ("years_experience", "Years of experience"), ("desired_salary", "Desired salary (USD)"),
-            ("linkedin", "LinkedIn URL"), ("github", "GitHub URL"),
-            ("authorized_us", "Authorized to work in US (true/false)"),
-            ("sponsorship", "Need visa sponsorship (true/false)"),
-            ("open_remote", "Open to remote (true/false)"),
-        ]
-        for i, (key, label) in enumerate(fields):
-            ttk.Label(box, text=label).grid(row=i, column=0, sticky="w", pady=2)
-            show = "•" if key == "password" else ""
-            e = ttk.Entry(box, width=56, show=show)
-            e.grid(row=i, column=1, sticky="w", padx=8, pady=2)
-            e.insert(0, self.bank["profile"].get(key) or "")
-            self.p_entries[key] = e
-        ttk.Button(box, text="Save profile", command=self.save_profile).grid(
-            row=len(fields), column=1, sticky="e", pady=8)
+        box = ttk.LabelFrame(tab, text="  My profile (this bot only)  ", padding=10)
+        box.pack(fill="both", expand=True)
+        bar = ttk.Frame(box)
+        bar.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(bar, text="Save profile", command=self.save_profile).pack(side="right")
+        form, self.p_entries = pf.profile_ui(box, self.bank["profile"], width=56, extra=[
+            ("password", "Password (Wellfound account)", "", "•"),
+            ("open_remote", "Open to remote", "true / false", ""),
+        ])
+        form.pack(fill="both", expand=True)
         ttk.Label(tab, foreground="#444", wraplength=900, text=(
             "These map to Wellfound's default application fields. Extra per-job questions "
             "appear in the bank after Collect (stage 2). Email verification after Submit "
@@ -244,7 +234,7 @@ class App(tk.Tk):
     def save_profile(self):
         vals = {k: e.get().strip() for k, e in self.p_entries.items()}
         self.bank = bank_mod.set_profile(vals, self.bank)
-        messagebox.showinfo("Saved", "Profile saved to Supabase (shared Answers / My profile).")
+        messagebox.showinfo("Saved", "Profile saved (this bot only: Wellfound/data/answer_bank.json).")
 
     def open_bot_browser(self):
         if self.proc and self.proc.poll() is None:

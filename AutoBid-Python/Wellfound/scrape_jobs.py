@@ -17,6 +17,7 @@ from relevance import RelevanceFilter
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+import remote
 
 
 def load_companies():
@@ -33,6 +34,10 @@ def load_companies():
 
 
 def wanted(job):
+    # remote jobs only: no Hybrid / On-site (by type, location or title)
+    if remote.not_remote_reason(job.get("workplace_type"), "", job.get("locations") or [],
+                                job.get("title")):
+        return False
     if REMOTE_ONLY and not job.get("is_remote"):
         # still keep if location text screams remote/US
         locs = " ".join(job.get("locations") or []) + " " + (job.get("location") or "")

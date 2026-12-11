@@ -28,6 +28,8 @@ from tkinter.scrolledtext import ScrolledText
 from config import BASE_DIR, BATCH_SIZE, STOP_FLAG, PAUSE_FLAG  # first: puts AutoBid-Python/common on sys.path
 import ai_settings
 import answers as bank_mod
+import profile_fields as pf
+from resume_ui import ResumeTab
 from prepare_ui import PREPARE_LABEL, PrepareAnswersMixin
 import db
 
@@ -250,12 +252,12 @@ class App(PrepareAnswersMixin, tk.Tk):
         self.minsize(1000, 640)
         self.conn = db.connect()
         try:
-            self.bank = bank_mod.load_bank()            # answer bank + profile live in Supabase
+            self.bank = bank_mod.load_bank()            # answer bank + profile: data/answer_bank.json
             bank_mod.sync_bank(self.conn, self.bank)
             bank_mod.save_bank(self.bank)
         except Exception as e:
             self.withdraw()
-            messagebox.showerror("AutoBid - Supabase", f"The answer bank could not be loaded from Supabase:\n\n{e}")
+            messagebox.showerror("AutoBid", f"The answer bank could not be loaded:\n\n{e}")
             raise SystemExit(1)
         self.proc = None
         self.proc_label = ""
@@ -278,6 +280,7 @@ class App(PrepareAnswersMixin, tk.Tk):
         self._answers_tab()
         self._run_tab()
         self._ai_tab()
+        self.resume_tab = ResumeTab(self.tabs, log=lambda t: self.log(t))
         body.add(self._log_panel(), weight=1)
         self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
@@ -478,8 +481,6 @@ class App(PrepareAnswersMixin, tk.Tk):
         self.b_answers_sel = ttk.Button(btns2, text="Answers for selected",
                                         command=self.show_answers_for_selected)
         self.b_answers_sel.pack(side="left")
-        ttk.Button(btns2, text="Prepare answers", command=self.prepare_answers_for_jobs).pack(
-            side="left", padx=4)
         stbar = ttk.Frame(right)
         stbar.pack(fill="x", pady=(0, 6))
         ttk.Label(stbar, text="Status").pack(side="left")
@@ -787,7 +788,7 @@ class App(PrepareAnswersMixin, tk.Tk):
                 elif (i["source"] or "").startswith("profile"):
                     ans, tag = "MISSING - fill My profile", "missing"
                 else:
-                    ans, tag = "MISSING - answer in Answers tab", "missing"
+                    ans, tag = "MISSING", "missing"
             else:
                 v = i["value"]
                 ans = ("Yes" if v else "No") if isinstance(v, bool) else str(v)
@@ -870,24 +871,15 @@ class App(PrepareAnswersMixin, tk.Tk):
         split = ttk.PanedWindow(tab, orient="horizontal")
         split.pack(fill="both", expand=True)
 
-        prof = ttk.LabelFrame(split, text="  My profile  ", padding=10)
-        self.p_entries = {}
-        for row, (key, label) in enumerate([
-                ("name", "Full name"), ("email", "Email"), ("phone", "Phone"),
-                ("linkedin", "LinkedIn URL"), ("github", "GitHub URL"), ("website", "Website"),
-                ("location", "City, State, Country"), ("resume_file", "Fallback resume PDF")]):
-            ttk.Label(prof, text=label).grid(row=row, column=0, sticky="w", pady=3)
-            e = ttk.Entry(prof, width=34)
-            e.grid(row=row, column=1, sticky="ew", pady=3, padx=(8, 0))
-            self.p_entries[key] = e
-        prof.columnconfigure(1, weight=1)
-        ttk.Label(prof, text="Location is typed into Ashby's place search,\n"
-                             "e.g. \"Austin, Texas, United States\".",
-                  style="Stat.TLabel").grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        ttk.Button(prof, text="Save profile", style="Accent.TButton",
-                   command=self.save_profile).grid(row=10, column=1, sticky="e", pady=(10, 0))
-        self.p_saved = ttk.Label(prof, text="", foreground="#1a7f37")
-        self.p_saved.grid(row=11, column=1, sticky="e")
+        prof = ttk.LabelFrame(split, text="  My profile (this bot only)  ", padding=10)
+        bar = ttk.Frame(prof)
+        bar.pack(side="bottom", fill="x", pady=(8, 0))
+        self.p_saved = ttk.Label(bar, text="", foreground="#1a7f37")
+        self.p_saved.pack(side="left")
+        ttk.Button(bar, text="Save profile", style="Accent.TButton",
+                   command=self.save_profile).pack(side="right")
+        form, self.p_entries = pf.profile_ui(prof, {})
+        form.pack(fill="both", expand=True)
         split.add(prof, weight=1)
 
         right = ttk.Frame(split, padding=(10, 0, 0, 0))
@@ -995,7 +987,7 @@ class App(PrepareAnswersMixin, tk.Tk):
 
     def save_profile(self):
         try:
-            # saved in Supabase; changes only the profile: answers are never overwritten
+            # saved in this bot's answer bank; changes only the profile: answers are never overwritten
             self.bank = bank_mod.set_profile({k: e.get().strip() for k, e in self.p_entries.items()},
                                              self.bank)
         except Exception as e:
@@ -1398,7 +1390,7 @@ class App(PrepareAnswersMixin, tk.Tk):
         self.refresh_all()
 
     def flush_pending_answers(self, reason=""):
-        """Push all locally cached answer changes to Supabase in one multi-save."""
+        """Save all locally cached answer changes to this bot's answer bank in one write."""
         if self._answer_save_after:
             try:
                 self.after_cancel(self._answer_save_after)
@@ -1418,13 +1410,13 @@ class App(PrepareAnswersMixin, tk.Tk):
         except Exception as e:
             messagebox.showerror(
                 "Answers not synced",
-                f"{len(pending)} local answer(s) could not be saved to Supabase:\n{e}\n\n"
+                f"{len(pending)} local answer(s) could not be saved:\n{e}\n\n"
                 "They stay as drafts; press Save answers again.")
             self.log(f"! Answer sync failed ({len(pending)} pending): {e}\n")
             return 0
         self.pending_answers.clear()
         why = f" ({reason})" if reason else ""
-        self.log(f"✓ Saved {len(pending)} answer(s) to Supabase{why}\n")
+        self.log(f"✓ Saved {len(pending)} answer(s){why}\n")
         self._update_draft_ui()
         if getattr(self, "e_saved", None):
             self.e_saved.config(
@@ -1782,13 +1774,13 @@ class App(PrepareAnswersMixin, tk.Tk):
                 "Make resumes", f"Write {len(ids)} tailored resumes with the AI?\n"
                                 f"(about 1-2 minutes each, one after another)"):
             return
-        self.flush_pending_answers(reason="before bidding")   # bid.py reads answers from Supabase
+        self.flush_pending_answers(reason="before bidding")   # bid.py reads the saved answer bank
         self._flush_ai_settings()
         self.run_script(["make_resume.py", "--jobs-file", self._write_selection(ids)],
                         f"Resume for {self._selection_label(ids)}")
 
     def make_all_resumes(self):
-        self.flush_pending_answers(reason="before bidding")   # bid.py reads answers from Supabase
+        self.flush_pending_answers(reason="before bidding")   # bid.py reads the saved answer bank
         self._flush_ai_settings()
         self.run_script(["make_resume.py", "--all"], "Making missing resumes")
 
@@ -1814,7 +1806,7 @@ class App(PrepareAnswersMixin, tk.Tk):
                     f"(Answers: “no details yet”). Fetch details first?"):
                 self.fetch_missing_details()
             return
-        self.flush_pending_answers(reason="before bidding")   # bid.py reads answers from Supabase
+        self.flush_pending_answers(reason="before bidding")   # bid.py reads the saved answer bank
         self._flush_ai_settings()
         self.run_script(["bid.py", "--dry-run", "--batch", self.r_batch.get(),
                          "--jobs-file", self._write_selection(ids)],
@@ -1844,7 +1836,7 @@ class App(PrepareAnswersMixin, tk.Tk):
                 f"companies already applied to are skipped, and only one job per company "
                 f"is applied to in this run.")):
             return
-        self.flush_pending_answers(reason="before bidding")   # bid.py reads answers from Supabase
+        self.flush_pending_answers(reason="before bidding")   # bid.py reads the saved answer bank
         self._flush_ai_settings()
         self.run_script(["bid.py", "--batch", self.r_batch.get(), "--jobs-file", self._write_selection(ids)],
                         f"Applying: {self._selection_label(ids)}")
@@ -1860,7 +1852,7 @@ class App(PrepareAnswersMixin, tk.Tk):
             args.append("--dry-run")
         elif not messagebox.askyesno("Start bidding", "Dry run is off: applications will be SUBMITTED. Continue?"):
             return
-        self.flush_pending_answers(reason="before bidding")   # bid.py reads answers from Supabase
+        self.flush_pending_answers(reason="before bidding")   # bid.py reads the saved answer bank
         self._flush_ai_settings()
         self.run_script(args, "Bidding" + (" (dry run)" if self.r_dry.get() else ""))
 
@@ -2029,9 +2021,8 @@ class App(PrepareAnswersMixin, tk.Tk):
 
         kbox = ttk.LabelFrame(tab, text="  API keys (for claude_api / openai_api)  ", padding=10)
         kbox.pack(fill="x", pady=(10, 0))
-        ttk.Label(kbox, text="Saved in Supabase as Resume Builder's keys, so the web app, the Chrome "
-                             "extension and every computer use the same ones. Paid per use; tokens and "
-                             "cost of each call are saved in the ai_usage table.",
+        ttk.Label(kbox, text="Saved for this bot only (api_keys-ashby.json, not in git); no other app reads "
+                             "them. Paid per use.",
                   style="Stat.TLabel", wraplength=900).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
         self.key_entries = {}
         for r, (prov, label) in enumerate([("claude_api", "Claude (Anthropic) key"),
@@ -2060,31 +2051,9 @@ class App(PrepareAnswersMixin, tk.Tk):
         ttk.Button(tab, text="Save AI settings", style="Accent.TButton", command=self.save_ai).pack(
             anchor="e", pady=(8, 4))
 
-        pbox = ttk.LabelFrame(tab, text="  Resume JSON prompt  ", padding=10)
-        pbox.pack(fill="both", expand=True)
-        src = ttk.Frame(pbox)
-        src.pack(fill="x")
-        self.p_source = tk.StringVar(value=self.ai_conf["prompt_source"])
-        ttk.Radiobutton(src, text="Resume Builder prompt (shared with the Chrome extension and web app)",
-                        value="resume_builder", variable=self.p_source,
-                        command=self.prompt_source_changed).pack(side="left")
-        ttk.Radiobutton(src, text="Local prompt (AutoBid only)", value="local", variable=self.p_source,
-                        command=self.prompt_source_changed).pack(side="left", padx=16)
-        self.p_text = ScrolledText(pbox, wrap="word", font=("Consolas", 9), height=12, undo=True)
-        self.p_text.pack(fill="both", expand=True, pady=6)
-        self.p_text.bind("<<Modified>>", self._prompt_modified)
-        pb = ttk.Frame(pbox)
-        pb.pack(fill="x")
-        self.p_info = ttk.Label(pb, text="", style="Stat.TLabel")
-        self.p_info.pack(side="left")
-        ttk.Button(pb, text="Save prompt", style="Accent.TButton", command=self.save_prompt).pack(side="right")
-        ttk.Button(pb, text="Built-in default", command=lambda: self.load_prompt("default")).pack(side="right", padx=6)
-        ttk.Button(pb, text="Reload", command=lambda: self.load_prompt()).pack(side="right")
-        ttk.Label(pbox, style="Stat.TLabel", text=(
-            "The JSON output rules (schema, one entry per job, fixed second company name, contact details) "
-            "are added after this prompt automatically - write only what the resume should say.")).pack(anchor="w")
-        self._rb_prompt = None      # Resume Builder data, loaded in the background
-        self.load_prompt()
+        ttk.Label(tab, style="Stat.TLabel", text=(
+            "Resume prompt, cover letter prompt, base resume JSON, template and folder: "
+            "Resume tab.")).pack(anchor="w", pady=(8, 0))
         self._ai_label()
 
     def _ai_label(self):
@@ -2130,7 +2099,6 @@ class App(PrepareAnswersMixin, tk.Tk):
         for task in ("resume", "relevance"):
             provider, model = self._ai_choice(task)
             self.ai_conf[task] = {"provider": provider, "model": model}
-        self.ai_conf["prompt_source"] = self.p_source.get()
         ai_settings.save(self.ai_conf)
         self._ai_label()
         self.log("AI settings saved: resume = %s %s | job sorting = %s %s\n" % (
@@ -2143,7 +2111,7 @@ class App(PrepareAnswersMixin, tk.Tk):
         return "   ·   ".join(parts)
 
     def load_keys(self):
-        """Saved API keys from Supabase, in the background (the window opens at once)."""
+        """This bot's saved API keys, in the background (the window opens at once)."""
         def work():
             try:
                 keys = ai_settings.load_api_keys()
@@ -2157,7 +2125,7 @@ class App(PrepareAnswersMixin, tk.Tk):
                 msg = str(ex)[:160]
 
                 def show():
-                    self.k_status.config(text=f"Could not load the keys from Supabase: {msg}")
+                    self.k_status.config(text=f"Could not load the keys: {msg}")
             self.ui_q.put(show)
         threading.Thread(target=work, daemon=True).start()
 
@@ -2169,7 +2137,7 @@ class App(PrepareAnswersMixin, tk.Tk):
             messagebox.showerror("Not saved", f"The API keys could not be saved:\n{e}")
             return
         self.k_status.config(text="✓ Saved   ·   " + self._key_status(keys))
-        self.log("✓ API keys saved in Supabase (shared with Resume Builder).\n")
+        self.log("✓ API keys saved (this bot only).\n")
 
     def test_ai(self, task):
         """Ask the chosen platform/model a one-line question in the background."""
@@ -2195,81 +2163,6 @@ class App(PrepareAnswersMixin, tk.Tk):
             except Exception as e:
                 msg = f"✗ {str(e)[:200]}"
             self.ui_q.put(lambda: lbl.config(text=msg))
-        threading.Thread(target=work, daemon=True).start()
-
-    # ---------------- resume prompt
-
-    def _prompt_modified(self, _e=None):
-        if self.p_text.edit_modified():
-            self.p_info.config(text=f"{len(self.p_text.get('1.0', 'end').strip()):,} characters · not saved")
-
-    def _set_prompt_text(self, text, note):
-        self.p_text.delete("1.0", "end")
-        self.p_text.insert("1.0", text)
-        self.p_text.edit_modified(False)
-        self.p_info.config(text=f"{len(text):,} characters · {note}")
-
-    def load_prompt(self, which=None):
-        """which: None = the selected source, 'default' = the app's built-in prompt."""
-        source = self.p_source.get()
-        if source == "local" and which is None and ai_settings.local_prompt():
-            self._set_prompt_text(ai_settings.local_prompt(), "local prompt (resume_prompt.txt)")
-            return
-        if self._rb_prompt is not None:
-            if which == "default":
-                self._set_prompt_text(self._rb_prompt["defaultPrompt"], "built-in default - Save to use it")
-            else:
-                note = "from Resume Builder" if source == "resume_builder" else \
-                    "copied from Resume Builder - Save to keep it as the local prompt"
-                self._set_prompt_text(self._rb_prompt["instructions"], note)
-            return
-        self.p_info.config(text="loading the prompt from Resume Builder ...")
-
-        def work():
-            from resume import _node
-            try:
-                data = _node("settings")
-            except Exception as e:
-                err = f"could not load: {str(e)[:150]}"
-                self.ui_q.put(lambda: self.p_info.config(text=err))
-                return
-            self._rb_prompt = data
-            self.ui_q.put(lambda: self.load_prompt(which))
-        threading.Thread(target=work, daemon=True).start()
-
-    def prompt_source_changed(self):
-        self.ai_conf["prompt_source"] = self.p_source.get()
-        ai_settings.save(self.ai_conf)
-        self.load_prompt()
-
-    def save_prompt(self):
-        text = self.p_text.get("1.0", "end").strip()
-        if len(text) < 50:
-            messagebox.showwarning("Prompt", "The prompt is (almost) empty.")
-            return
-        if self.p_source.get() == "local":
-            ai_settings.save_local_prompt(text)
-            self.p_text.edit_modified(False)
-            self.p_info.config(text=f"{len(text):,} characters · saved as the local prompt")
-            self.log("Resume prompt saved (local, AutoBid only).\n")
-            return
-        if not messagebox.askyesno("Save to Resume Builder", (
-                "This changes the resume prompt in Resume Builder (Supabase), so the Chrome extension "
-                "and the web app will use it too.\n\nSave?")):
-            return
-        self.p_info.config(text="saving to Resume Builder ...")
-
-        def work():
-            from resume import save_prompt_to_resume_builder
-            try:
-                save_prompt_to_resume_builder(text)
-                if self._rb_prompt:
-                    self._rb_prompt["instructions"] = text
-                msg = f"{len(text):,} characters · saved to Resume Builder"
-                self.ui_q.put(lambda: (self.p_text.edit_modified(False), self.log("Resume prompt saved to Resume Builder.\n")))
-            except Exception as e:
-                msg = f"save failed: {str(e)[:150]}"
-            self.ui_q.put(lambda: self.p_info.config(text=msg))
         threading.Thread(target=work, daemon=True).start()
 
     def _log_panel(self):
@@ -2368,7 +2261,7 @@ class App(PrepareAnswersMixin, tk.Tk):
                             except KeyError:
                                 pass
                     except Exception as e:
-                        self.log(f"!! Answer bank not refreshed from Supabase: {e}\n")
+                        self.log(f"!! Answer bank not refreshed: {e}\n")
                     self.refresh_all()
                     if finished_label.startswith(PREPARE_LABEL):
                         self.after(200, self._prepare_finished)

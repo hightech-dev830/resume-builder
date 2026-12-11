@@ -1,72 +1,55 @@
-"""Tailored resume per job: same result as the extension, but the AI runs in a web browser.
+"""Tailored resume per job, made by this bot alone.
 
-Same as the extension (via resume_bridge.js -> Resume Builder code):
-  - your resume prompt from Resume Builder Settings (Supabase), plus the app's output rules
-  - your base profile (Base Profile tab), the JSON schema and the merge rules
-  - the HTML template (Settings default) and PDF renderer
-  - the folder:  <Resume folder>/<platform>/<date>/<Company>/<Role>/KevinBurgess_Resume.pdf
+Everything comes from the bot's own Resume tab (resume_settings-<bot>.json, see
+common/resume_settings.py) and its own resume engine (common/engine via resume_bridge.js):
+  - the resume prompt, plus the engine's JSON output rules
+  - the base resume JSON, the JSON schema and the merge rules
+  - the PDF template and the output folder / file name
+  - the folder:  <output_dir>/<platform>/<date>/<Company>/<Role>/<file_base>_Resume.pdf
                  + resume.json + job.txt
-                 e.g. .../Resume/ashby/2026-11-22/Titan_AI/Principal_Forward_Deployed_Engineer/KevinBurgess_Resume.pdf
-Different: the prompt goes to ChatGPT / Claude / DeepSeek in the browser (or a local AI CLI)
-instead of a paid API.
+The AI is the one chosen in the bot's AI tab (a CLI, an API key, or a chat page in the browser).
 """
 import json
 import re
-import subprocess
 import tempfile
 import unicodedata
 from datetime import date
 from pathlib import Path
 
-import ai_settings
+import resume_settings as rs
 from web_ai import API
 
-BRIDGE = Path(__file__).resolve().parent / "resume_bridge.js"
-FALLBACK_DIR = Path.home() / "Documents" / "Resume_bot"
+FALLBACK_DIR = rs.DEFAULT_DIR
 REQUIRED = ["label", "summary", "highlights", "skills", "work", "keywords_matched"]
 
 _settings_cache = None
+_node = rs._node
 
 
-def _node(*args):
-    res = subprocess.run(["node", str(BRIDGE), *args], capture_output=True, text=True,
-                         encoding="utf-8", timeout=300)
-    if res.returncode != 0:
-        raise RuntimeError(f"resume_bridge.js {args[0]} failed: {res.stderr.strip()[-500:]}")
-    return json.loads(res.stdout)
-
-
-def settings():
-    """Prompt, base profile, template and output folder from Resume Builder (cached per run)."""
+def settings(reload=False):
+    """Prompt, base resume, schema, template and output folder of THIS bot (cached per run)."""
     global _settings_cache
-    if _settings_cache is None:
-        s = _node("settings")
-        if s.get("warning"):
-            print(f"  ! {s['warning']}")
-        out = Path(s["outputDir"]).expanduser()
+    if _settings_cache is None or reload:
+        own = rs.load()
+        d = rs.defaults()
+        out = Path(own["output_dir"]).expanduser()
         # the saved folder may belong to another PC (e.g. C:/Users/<someone else>/...)
         if not out.exists() and not out.parent.exists():
             print(f"  ! resume folder {out} does not exist on this PC; using {FALLBACK_DIR}")
             out = FALLBACK_DIR
-        s["outputDir"] = str(out)
-        # prompt source chosen in the app's AI tab: Resume Builder (shared) or a local file
-        if ai_settings.load()["prompt_source"] == "local" and ai_settings.local_prompt():
-            s["instructions"] = ai_settings.local_prompt()
-            s["source"] += " + local resume prompt"
-        s["prompt"] = s["instructions"] + s["rules"]
-        _settings_cache = s
+        _settings_cache = {
+            "instructions": own["prompt"],
+            "rules": d["rules"],
+            "prompt": own["prompt"] + d["rules"],
+            "coverPrompt": own["cover_prompt"],
+            "base": own["base_resume"],
+            "schema": d["schema"],
+            "template": own["template"],
+            "outputDir": str(out),
+            "fileBase": own["file_base"],
+            "source": f"this bot's Resume tab ({rs.path().name})",
+        }
     return _settings_cache
-
-
-def save_prompt_to_resume_builder(text):
-    """Save the prompt as Resume Builder's resume prompt (shared with the extension)."""
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
-        f.write(text)
-        path = f.name
-    try:
-        return _node("save-prompt", path)
-    finally:
-        Path(path).unlink(missing_ok=True)
 
 
 def slug(s, max_len=40):
@@ -124,13 +107,15 @@ def api_user_message(s, job):
             + "\n\nWrite the resume for this job exactly as the system instructions say, and return it as JSON.")
 
 
-def make_resume(ai, job, source="bot"):
-    """Generate, render and save a tailored resume. Returns the PDF path.
+def write_resume_json(ai, job, keep_chat=False):
+    """Step 1 of a bid: the AI writes the tailored resume JSON (nothing is rendered yet).
+    Returns {"tailored": the AI answer, "base": the base resume used (My profile contact)}.
 
-    job: {id, company, role, location, salary, job_link, jd}
-    ai:  a web_ai.WebAI
+    keep_chat=True (web AI): the chat thread stays open, so the answers to the application
+    questions are asked next in the SAME thread (ai_answers.ask(..., thread=True)).
     """
-    s = settings()
+    s = dict(settings())
+    s["base"] = with_profile(s["base"])     # name / email / phone as in My profile
     if ai.provider in API:
         # API key: the exact request of the extension / web app (lib/shared/ai.js tailorResume):
         # system = prompt + output rules, user = base profile + job, JSON schema enforced
@@ -141,22 +126,37 @@ def make_resume(ai, job, source="bot"):
         # Free does not need a special OpenAI permission - same chat UI as Plus.
         from web_ai import PROVIDERS
         jd_limit = 6000 if ai.provider in PROVIDERS else None
-        tailored = ai.ask_json(build_prompt(s, job, jd_limit=jd_limit), required_keys=REQUIRED)
+        tailored = ai.ask_json(build_prompt(s, job, jd_limit=jd_limit), required_keys=REQUIRED,
+                               keep_chat=keep_chat)
     if len(tailored.get("work") or []) != len(s["base"]["work"]):
         print(f"  ! AI returned {len(tailored.get('work') or [])} jobs, base profile has "
               f"{len(s['base']['work'])}; missing ones keep the base text")
+    return {"tailored": tailored, "base": s["base"]}
 
+
+def resume_for_answers(written):
+    """What the answer step shows the AI as <resume> when it is not in the same chat thread:
+    the base resume and the tailored parts the AI wrote for this job."""
+    return {"base_resume": written["base"], "tailored_for_this_job": written["tailored"]}
+
+
+def render_resume(ai, job, written, source="bot"):
+    """Step 3 of a bid (after the answers): render the resume JSON from write_resume_json()
+    as <file_base>_Resume.pdf + .docx (template style) + resume.json + job.txt.
+    Returns the PDF path."""
+    s = settings()
+    tailored = written["tailored"]
     company = job.get("company") or "Company"
     role = job.get("role") or "Role"
     platform = (source or "bot").strip().lower() or "bot"
-    # <Resume>/<platform>/<date>/<Company>/<Role>/KevinBurgess_Resume.pdf
-    #   e.g. .../Resume/ashby/2026-11-22/Titan_AI/Principal_Forward_Deployed_Engineer/KevinBurgess_Resume.pdf
+    # <output_dir>/<platform>/<date>/<Company>/<Role>/<file_base>_Resume.pdf
+    #   e.g. .../Resume/ashby/2026-11-22/Titan_AI/Principal_Forward_Deployed_Engineer/KevinBurgess_Resume.pdf  (file_base KevinBurgess)
     out_dir = (Path(s["outputDir"]) / platform / date.today().isoformat()
                / safe_name(company) / safe_name(role, 90))
-    file_base = "KevinBurgess"
+    file_base = s["fileBase"]
 
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-        json.dump({"base": s["base"], "tailored": tailored, "template": s["template"],
+        json.dump({"base": written["base"], "tailored": tailored, "template": s["template"],
                    "outDir": str(out_dir), "fileBase": file_base}, f, ensure_ascii=False)
         req = f.name
     try:
@@ -180,20 +180,33 @@ def make_resume(ai, job, source="bot"):
     return result["pdf"]
 
 
+def make_resume(ai, job, source="bot"):
+    """Generate, render and save a tailored resume in one go (the app's Make resume).
+    Returns the PDF path.
+
+    job: {id, company, role, location, salary, job_link, jd}
+    ai:  a web_ai.WebAI
+    """
+    return render_resume(ai, job, write_resume_json(ai, job), source)
+
+
 def make_cover_letter(ai, job, resume_pdf, source="bot"):
     """Write a cover letter for this job and render it next to the tailored resume.
 
-    Uses Resume Builder's cover-letter prompt (Settings, else the app default) and the
-    tailored resume.json from the same folder, so the letter matches the resume sent.
-    Reuses <folder>/KevinBurgess_CoverLetter.pdf when it already exists. Returns the PDF path.
+    Uses this bot's cover-letter prompt (Resume tab) and the tailored resume.json from the
+    same folder, so the letter matches the resume sent.
+    Reuses <folder>/<file_base>_CoverLetter.pdf when it is newer than the resume. Returns the PDF path.
     """
-    out_dir = Path(resume_pdf).parent
-    file_base = "KevinBurgess"
-    pdf = out_dir / f"{file_base}_CoverLetter.pdf"
-    if pdf.is_file():
-        return str(pdf)
     s = settings()
+    out_dir = Path(resume_pdf).parent
+    file_base = s["fileBase"]
+    pdf = out_dir / f"{file_base}_CoverLetter.pdf"
     resume_json = out_dir / "resume.json"
+    # reuse a letter only when it was written after the resume (a resume written again, e.g.
+    # after My profile changed, gets a new letter too)
+    if pdf.is_file() and (not resume_json.is_file()
+                          or pdf.stat().st_mtime >= resume_json.stat().st_mtime):
+        return str(pdf)
     resume = (json.loads(resume_json.read_text(encoding="utf-8"))
               if resume_json.is_file() else s["base"])
     prompt = s.get("coverPrompt") or ""
@@ -219,3 +232,61 @@ def make_cover_letter(ai, job, resume_pdf, source="bot"):
     finally:
         Path(req).unlink(missing_ok=True)
     return result["pdf"]
+
+
+# ------------------------------------------------------------------ My profile on the resume
+# The resume header (name, email, phone) must match My profile: the form is filled from My
+# profile, so after you change it the resume must say the same.
+
+def _digits(s):
+    return re.sub(r"\D", "", str(s or ""))
+
+
+def _norm(s):
+    return re.sub(r"\s+", " ", str(s or "")).strip().lower()
+
+
+def profile_contact():
+    """{name, email, phone} from this bot's My profile ("" when not set)."""
+    try:
+        import autobid_qbank as qbank
+        p = qbank.fetch_profile()
+    except Exception:
+        return {"name": "", "email": "", "phone": ""}
+    name = str(p.get("name") or "").strip() or " ".join(
+        x for x in (str(p.get("first_name") or "").strip(), str(p.get("last_name") or "").strip()) if x)
+    return {"name": name, "email": str(p.get("email") or "").strip(),
+            "phone": str(p.get("phone") or "").strip()}
+
+
+def _differs(key, have, want):
+    if not want:
+        return False
+    if key == "phone":
+        return _digits(have) != _digits(want)
+    return _norm(have) != _norm(want)
+
+
+def with_profile(base):
+    """A copy of the base resume whose name / email / phone are My profile's (a value that
+    only differs in format, e.g. 310-981-3618 vs 3109813618, keeps the resume's format)."""
+    contact = profile_contact()
+    basics = dict((base or {}).get("basics") or {})
+    changed = [k for k in ("name", "email", "phone") if _differs(k, basics.get(k), contact[k])]
+    if not changed:
+        return base
+    for k in changed:
+        basics[k] = contact[k]
+    return {**base, "basics": basics}
+
+
+def resume_is_current(pdf):
+    """False when the resume made earlier for this job shows another name / email / phone than
+    My profile now (you changed My profile): it must be written again."""
+    try:
+        data = json.loads(Path(str(pdf)).with_name("resume.json").read_text(encoding="utf-8"))
+        basics = data.get("basics") or {}
+    except Exception:
+        return True      # no resume.json to compare with: keep the old behaviour
+    contact = profile_contact()
+    return not any(_differs(k, basics.get(k), contact[k]) for k in ("name", "email", "phone"))

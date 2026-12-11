@@ -87,6 +87,11 @@ def connect():
         pass
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    try:   # remote jobs only: Hybrid / On-site jobs still open for bidding -> 'skipped'
+        import remote
+        remote.skip_not_remote(conn)
+    except Exception as e:
+        print(f"  ! could not check remote / hybrid jobs: {str(e)[:120]}")
     return conn
 
 

@@ -19,6 +19,7 @@ import db
 import ai_settings
 from config import (BOARD_WORKERS, COLLECT_LIMIT, COMPANIES_FILE, LOCATION_FILTER,
                     ONLY_ORGS, TODAY_HOURS, stop_requested, wait_while_paused)
+import remote
 from relevance import RelevanceFilter
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -52,10 +53,18 @@ _US_LOC = re.compile(
     rf"\bUS[- ]"
 )
 _NON_US_LOC = re.compile(
-    r"(?i)\b(UK|U\.K\.|United Kingdom|England|London|Europe|EMEA|APAC|"
-    r"Canada|Toronto|Germany|Berlin|Ireland|Dublin|France|Paris|Netherlands|"
-    r"Sweden|Poland|India|Singapore|Japan|Tokyo|Korea|Seoul|Australia|Brazil|"
-    r"Mexico|Israel|China|Hong Kong|UAE|Dubai|LATAM|Romania|Nordics)\b"
+    r"(?i)\b(UK|U\.K\.|United Kingdom|England|Scotland|Wales|London|Europe|"
+    r"European Union|EU|EMEA|APAC|Asia[- ]?Pacific|Australia|Sydney|Melbourne|"
+    r"Canada|Toronto|Vancouver|Montreal|Germany|Berlin|Munich|Ireland|Dublin|"
+    r"France|Paris|Netherlands|Amsterdam|Spain|Madrid|Barcelona|Italy|Milan|"
+    r"Sweden|Stockholm|India|Bangalore|Bengaluru|Hyderabad|Pune|Singapore|Japan|Tokyo|"
+    r"Korea|Seoul|Brazil|S[aã]o Paulo|Mexico|Israel|Tel Aviv|Switzerland|Zurich|Poland|Warsaw|"
+    r"Portugal|Lisbon|Belgium|Denmark|Norway|Finland|New Zealand|Philippines|"
+    r"Indonesia|Malaysia|Thailand|Vietnam|Taiwan|Hong Kong|China|Shanghai|Beijing|"
+    r"UAE|Dubai|Saudi|Africa|Nigeria|Kenya|Egypt|LATAM|Latin America|South America|"
+    r"Argentina|Buenos Aires|Colombia|Bogot[aá]|Chile|Peru|Costa Rica|Romania|Bulgaria|"
+    r"Serbia|Ukraine|Czech|Prague|Hungary|Budapest|Austria|Vienna|Greece|Turkey|Istanbul|"
+    r"Estonia|Lithuania|Latvia|Croatia|Nordics|Pakistan|Bangladesh|Sri Lanka)\b"
 )
 _BARE_REMOTE = re.compile(r"(?i)^Remote( only|[- ]worldwide|[- ]global)?$")
 
@@ -79,6 +88,10 @@ def location_ok(locations):
 
 
 def wanted(job):
+    # remote jobs only: no Hybrid / On-site (by type, location or title)
+    if remote.not_remote_reason(job.get("workplace_type"), "", job.get("locations") or [],
+                                job.get("title")):
+        return False
     if not job.get("is_remote"):
         return False
     return location_ok(job.get("locations") or [])

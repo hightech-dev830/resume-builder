@@ -24,6 +24,7 @@ import db
 import ai_settings
 import skip_orgs
 from config import stop_requested, wait_while_paused
+import remote
 from config import (BOARD_WORKERS, COMPANIES_FILE, LOCATION_FILTER, ONLY_ORGS,
                     STALE_BOARD_DAYS, STALE_BOARD_RECHECK_DAYS, WORKPLACE_TYPES)
 from relevance import RelevanceFilter
@@ -122,6 +123,14 @@ def location_ok(locations):
 
 
 def wanted(job):
+    # remote jobs only: no Hybrid / On-site (by type, location or title)
+    if remote.not_remote_reason(job.get("workplace_type"), "", job.get("locations") or [],
+                                job.get("title")):
+        return False
+    if job["workplace_type"] is None and remote.looks_remote(job.get("locations") or [],
+                                                             job.get("title")):
+        # some boards leave the type empty but write "Remote - US" as the location
+        job["workplace_type"] = "Remote"
     if job["workplace_type"] not in WORKPLACE_TYPES:
         return False
     return location_ok(job.get("locations") or [])
