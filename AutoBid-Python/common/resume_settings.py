@@ -6,8 +6,9 @@
       "cover_prompt": the cover-letter prompt
       "answer_prompt": the question prompt (how the application questions are answered,
                       from the tailored resume JSON + My profile + the job)
-      "base_resume":  the base resume JSON (basics, work, education, skills, …)
-      "template":     PDF template id (kevin, professional, …)
+      "base_resume":  the base resume JSON (basics, work, education, skills, …)   } fallback only:
+      "template":     PDF template id (kevin, professional, …)                     } the ACTIVE
+      "file_base":    (see below)                                                  } profile's win
       "output_dir":   folder for the bids: <output_dir>/<bot>/<date>/<Company>/<Role>/
       "file_base":    file name start: <file_base>_Resume.pdf / <file_base>_CoverLetter.pdf
     }
@@ -112,13 +113,44 @@ def _seed():
     return s
 
 
+# Per profile (Profiles tab, common/profiles.py), not in this file any more:
+PROFILE_FIELDS = ("base_resume", "template", "file_base")
+
+
+def _profile_part():
+    """base_resume / template / file_base / stack_mode / instructions of the ACTIVE profile
+    ({} when it has no usable base resume yet: the bot-wide values are used)."""
+    try:
+        import profiles
+        p = profiles.active(bot())
+    except Exception:
+        return {}
+    out = {"profile_name": p["name"], "profile_id": p["id"],
+           "stack_mode": p["prefs"].get("stack_mode") or "adjacent",
+           "instructions": p["prefs"].get("instructions") or ""}
+    if p["prefs"].get("template"):
+        out["template"] = p["prefs"]["template"]
+    if p["prefs"].get("file_base"):
+        out["file_base"] = p["prefs"]["file_base"]
+    if not check_base_resume(p.get("resume")):
+        out["base_resume"] = p["resume"]
+    return out
+
+
 def load():
+    """The bot's prompts + output folder, with the ACTIVE profile's base resume, template and
+    file name (and its stack_mode / instructions / profile_name)."""
+    s = _load_file()
+    s.update(_profile_part())
+    return s
+
+
+def _load_file():
     p = path()
     try:
         s = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        s = _seed()
-        save(s)
+        s = _write_file(_seed())        # the file only: the profile's resume is not touched
     except Exception as e:
         raise RuntimeError(f"{p.name} is not valid JSON ({e}); fix or delete it") from e
     d = None
@@ -149,6 +181,24 @@ def check_base_resume(base):
 
 
 def save(s):
+    """Save the bot-wide settings (prompts, output folder). base_resume / template / file_base
+    given here go to the ACTIVE profile."""
+    prof = {k: s[k] for k in PROFILE_FIELDS if k in s}
+    if prof:
+        problem = check_base_resume(prof.get("base_resume")) if "base_resume" in prof else None
+        if problem:
+            raise ValueError(f"Base resume JSON: {problem}")
+        import profiles
+        fields = {"prefs": {k: prof[k] for k in ("template", "file_base") if k in prof}}
+        if "base_resume" in prof:
+            fields["resume"] = prof["base_resume"]
+        profiles.update_active(fields, bot())
+    _write_file({**_load_file(), **{k: s[k] for k in FIELDS if k in s and k not in PROFILE_FIELDS}})
+    return load()
+
+
+def _write_file(s):
+    """resume_settings-<bot>.json as given (bot-wide values + fallback base resume)."""
     s = {k: s[k] for k in FIELDS if k in s}
     problem = check_base_resume(s.get("base_resume"))
     if problem:

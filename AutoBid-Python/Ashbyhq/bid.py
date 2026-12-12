@@ -41,6 +41,7 @@ from captcha import detect_captcha, captcha_solved
 from notify import notify
 from resume import render_resume, resume_for_answers, resume_is_current, write_resume_json
 import ai_answers
+from web_ai import one_chat
 import remote
 import ai_settings
 
@@ -878,7 +879,7 @@ def fill_gaps(page, conn, ai, job, items, bank, pdf, titles=None):
     if ai is None:
         return [f"{_qv(q, 'title', '')[:50]} (no answer, no AI set up)" for q, _ in pairs]
     try:
-        got, problems = ask_ai(ai, job, pairs, items, bank, pdf)
+        got, problems = ask_ai(ai, job, pairs, items, bank, pdf, thread=True)
     except Exception as e:
         return [f"AI did not answer: {str(e).splitlines()[0][:200]}"]
     for n, (q, _) in enumerate(pairs):
@@ -928,6 +929,13 @@ def handle_error(conn, job, page, msg):
 
 
 def prepare(ctx, conn, ai, job, items, dry_run, bank=None):
+    """One bid in ONE AI chat: resume -> answers -> bid (questions still empty before Submit
+    go on in that chat); then the chat history is deleted, so the next job starts clean."""
+    with one_chat(ai):
+        return _prepare(ctx, conn, ai, job, items, dry_run, bank)
+
+
+def _prepare(ctx, conn, ai, job, items, dry_run, bank=None):
     """One bid. Returns (page, state).
       1. AI chat: the tailored resume JSON
       2. AI, SAME chat thread: the answers to every non-profile question, from that resume

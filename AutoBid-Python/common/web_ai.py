@@ -304,6 +304,7 @@ class WebAI:
         self.page = None
         self.last_model = None     # API: the model that actually answered
         self._have_chat = False    # web: True after a prompt was sent in the current thread
+        self._held = False         # one_chat(): the chat stays until the job is done
         # DeepSeek: wipe sidebar once when this WebAI session starts (→ "No chat history")
         self._history_cleared = False
 
@@ -409,13 +410,24 @@ class WebAI:
         finally:
             self.finish_web_chat()
 
+    def hold_chat(self):
+        """From now on the chat thread is kept (asks go on in it) until release_chat()."""
+        self._held = True
+
+    def release_chat(self):
+        """The job is done: delete the chat history now."""
+        self._held = False
+        return self.finish_web_chat()
+
     def finish_web_chat(self):
         """Delete the current DeepSeek/ChatGPT/Claude thread after a resume/essay ask.
+        While a job holds the chat (one_chat / hold_chat) this does nothing: the history is
+        deleted once, after the job.
 
         Free web accounts ban automated bulk use more often when hundreds of chat
         threads pile up. Best-effort — UI changes should not break the bot.
         """
-        if self.provider not in PROVIDERS:
+        if self.provider not in PROVIDERS or self._held:
             return False
         if self.page is None:
             return False
@@ -872,7 +884,10 @@ class WebAI:
                 return True
             return False
         if self.provider == "chatgpt":
-            # Settings -> Data controls -> Delete all; quick per-thread delete as fallback
+            # all chats in one request (= Settings -> Data controls -> Delete all), then the
+            # Settings clicks, then the quick per-thread delete
+            if self._delete_all_chatgpt_api():
+                return True
             if self._clear_chatgpt_via_settings():
                 return True
             if self._delete_chatgpt_thread():
@@ -956,6 +971,44 @@ class WebAI:
             print(f"    chatgpt: deleted all chats (Settings → Data controls, "
                   f"{time.time() - t0:.0f}s)")
         return ok
+
+    def _delete_all_chatgpt_api(self):
+        """Delete every ChatGPT chat with the request of Settings -> Data controls ->
+        Delete all (PATCH /backend-api/conversations is_visible=false), from the logged-in
+        page, then reload and check the sidebar has no chats left."""
+        t0 = time.time()
+        try:
+            status = self.page.evaluate(
+                """async () => {
+                    const s = await fetch('/api/auth/session', {credentials: 'include'});
+                    const token = s.ok ? (await s.json()).accessToken : null;
+                    if (!token) return 'no-token';
+                    const r = await fetch('/backend-api/conversations', {
+                        method: 'PATCH', credentials: 'include',
+                        headers: {'Content-Type': 'application/json',
+                                  'Authorization': 'Bearer ' + token},
+                        body: JSON.stringify({is_visible: false})});
+                    return String(r.status);
+                }""")
+        except Exception as e:
+            print(f"    chatgpt: delete-all request failed ({str(e).splitlines()[0][:80]})")
+            return False
+        if status != "200":
+            print(f"    chatgpt: delete-all request answered {status} - using Settings")
+            return False
+        try:
+            self.page.goto(PROVIDERS["chatgpt"]["url"], wait_until="domcontentloaded", timeout=60000)
+            self._first(PROVIDERS["chatgpt"]["input"], timeout=15)
+            time.sleep(1.5)
+        except Exception:
+            pass
+        left = self._chatgpt_chat_count()
+        if left > 0:
+            print(f"    chatgpt: {left} chat(s) still in the sidebar after delete-all - using Settings")
+            return False
+        self._have_chat = False
+        print(f"    chatgpt: chat history deleted ({time.time() - t0:.0f}s)")
+        return True
 
     def _delete_chatgpt_thread(self):
         """Delete the open ChatGPT thread with the same request its Delete menu sends
@@ -1345,7 +1398,7 @@ class WebAI:
         self._ensure_web_page()
         if not self._history_cleared:
             self._clear_all_chat_history_once()
-        if self._have_chat or self._in_saved_conversation():
+        if (self._have_chat or self._in_saved_conversation()) and not self._held:
             try:
                 if self._delete_current_chat():
                     print(f"    {self.provider}: deleted previous chat thread (reusing one tab)")
@@ -1759,6 +1812,28 @@ class WebAI:
                 self._last_web_ask_at = time.time()
                 return text
             raise
+
+
+class one_chat:
+    """with one_chat(ai): one job = one AI chat. Every ask inside goes on in the same chat
+    (resume -> answers -> questions still empty before Submit); when the block ends the
+    chat history is deleted, so the next job starts clean. No-op for API / CLI."""
+
+    def __init__(self, ai):
+        self.ai = ai if hasattr(ai, "hold_chat") else None
+
+    def __enter__(self):
+        if self.ai is not None:
+            self.ai.hold_chat()
+        return self.ai
+
+    def __exit__(self, *exc):
+        if self.ai is not None:
+            try:
+                self.ai.release_chat()
+            except Exception as e:
+                print(f"    ! could not delete the AI chat history: {str(e).splitlines()[0][:120]}")
+        return False
 
 
 def find_cli(name):

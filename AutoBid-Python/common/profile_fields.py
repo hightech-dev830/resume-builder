@@ -20,6 +20,7 @@ FIELDS = [
     ("Contact", "preferred_name", "Preferred name", "empty = Full name"),
     ("Contact", "email", "Email", ""),
     ("Contact", "phone", "Phone", "e.g. 3105550123"),
+    ("Contact", "phone_country_code", "Phone country code", "e.g. +1"),
     ("Links", "linkedin", "LinkedIn URL", "https://www.linkedin.com/in/…"),
     ("Links", "github", "GitHub URL", ""),
     ("Links", "website", "Website / portfolio", ""),
@@ -29,14 +30,19 @@ FIELDS = [
     ("Location", "country", "Country", "e.g. United States"),
     ("Location", "zip_code", "ZIP / postal code", ""),
     ("Location", "address", "Mailing address", "street, city, state, ZIP"),
+    ("Location", "county", "County", ""),
     ("Work", "current_company", "Current / last employer", ""),
     ("Work", "current_title", "Current / last job title", ""),
     ("Work", "years_experience", "Years of experience", "a number, e.g. 8"),
     ("Work", "salary", "Desired salary (annual, USD)", "a number, e.g. 150000"),
     ("Work", "notice_period", "Notice period / start", 'e.g. "2 weeks"'),
+    ("Work", "start_date", "Start date", 'e.g. "2 weeks from offer"'),
+    ("Work", "licenses", "Licenses / certifications", 'e.g. "None"'),
     ("Eligibility", "authorized_us", "Authorized to work in the US", "Yes / No"),
     ("Eligibility", "sponsorship", "Needs visa sponsorship", "Yes / No"),
     ("Eligibility", "relocate", "Willing to relocate", "Yes / No"),
+    ("Eligibility", "citizenship", "Citizenship", "e.g. United States"),
+    ("Eligibility", "remote_preference", "Remote preference", "e.g. Remote"),
     ("Education", "school", "School / university", ""),
     ("Education", "degree", "Highest degree", "e.g. Bachelor's"),
     ("Education", "major", "Major / field of study", ""),
@@ -44,9 +50,12 @@ FIELDS = [
     ("Self-ID (optional)", "pronouns", "Pronouns", ""),
     ("Self-ID (optional)", "gender", "Gender", "empty = decline to answer"),
     ("Self-ID (optional)", "race", "Race / ethnicity", "empty = decline to answer"),
+    ("Self-ID (optional)", "hispanic_latino", "Hispanic or Latino", "empty = decline to answer"),
     ("Self-ID (optional)", "veteran", "Veteran status", "empty = decline to answer"),
     ("Self-ID (optional)", "disability", "Disability status", "empty = decline to answer"),
+    ("Self-ID (optional)", "sexual_orientation", "Sexual orientation", "empty = decline to answer"),
     ("Other", "how_heard", "How did you hear about us", "e.g. LinkedIn"),
+    ("Other", "sms_consent", "SMS consent", "Yes / No"),
     ("Other", "resume_file", "Fallback resume PDF", "used only when tailored resumes are off"),
 ]
 KEYS = [k for _, k, _, _ in FIELDS]
@@ -192,6 +201,27 @@ def value(profile, key):
     if key == "salary":
         return str(p.get("desired_salary") or "").strip()     # Wellfound's older key
     return ""
+
+
+# Chrome extension (extension-v2) personal keys -> the keys used here (for "Import JSON")
+_FROM_EXTENSION = {
+    "full_name": "name", "address_line1": "address", "zip": "zip_code", "current_location": "location",
+    "work_authorized_us": "authorized_us", "needs_sponsorship": "sponsorship",
+    "willing_to_relocate": "relocate", "salary_expectation": "salary", "race_ethnicity": "race",
+    "veteran_status": "veteran", "disability_status": "disability",
+    "licenses_certifications": "licenses", "highest_degree": "degree", "degree_field": "major",
+}
+
+
+def from_extension(personal):
+    """Personal info exported by the Chrome extension, with this file's keys (unknown keys and
+    the extension's secrets are dropped)."""
+    out = {}
+    for k, v in (personal or {}).items():
+        key = _FROM_EXTENSION.get(k, k)
+        if key in DEFAULT_PROFILE and v not in (None, "") and not out.get(key):
+            out[key] = str(v)
+    return out
 
 
 def profile_ui(parent, profile, extra=(), skip=(), width=34):

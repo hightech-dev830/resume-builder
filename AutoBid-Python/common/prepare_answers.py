@@ -88,7 +88,16 @@ def match_choice(answer, choices):
             s = max(s, 0.8)
         if s > best_s:
             best, best_s = c, s
-    return best if best_s >= 0.6 else None
+    if best_s >= 0.6:
+        return best
+    # "I prefer not to share" vs "Decline to self-identify" / "Prefer not to say": any decline
+    decline = re.compile(r"prefer not|decline|not (to )?(say|share|answer|disclose)|rather not|"
+                         r"don.?t wish|do not wish|choose not", re.I)
+    if decline.search(a):
+        for c in choices:
+            if decline.search(str(c)):
+                return c
+    return None
 
 
 def _clean(q, raw):

@@ -9,6 +9,7 @@ DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "greenhouse.db"
 
 sys.path.insert(0, str(BASE_DIR.parent / "common"))
+import tempdir  # noqa: E402,F401  re-creates a missing TEMP folder (RDP sessions lose it)
 
 # Own Chrome profile (.browser-profile-greenhouse) so Ashby/Wellfound can bid in parallel.
 os.environ["AUTOBID_BOT"] = "greenhouse"

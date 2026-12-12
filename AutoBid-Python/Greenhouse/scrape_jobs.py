@@ -209,9 +209,10 @@ def classify(conn, use_ai=True):
                 print(f"  unclear titles sorted by {ai.label}")
             except Exception as e:
                 print(f"  (relevance AI skipped: {e})")
-    rf = RelevanceFilter(ai=ai, log=print)
+    rf = RelevanceFilter(ai=None, log=print)     # the AI sorts unclear titles into roles below
     if not todo:
         print("Relevance: nothing new to sort.")
+        _roles(conn, ai)
         return
     print(f"Relevance: sorting {len(todo)} jobs ...")
     decisions = rf.classify([(r["id"], r["title"], r["dept"]) for r in todo])
@@ -225,6 +226,16 @@ def classify(conn, use_ai=True):
         rf.reopen_false_negatives(conn)
     except Exception:
         pass
+    _roles(conn, ai)
+
+
+def _roles(conn, ai):
+    # role + relevance % of every new job (rules; the AI for unclear titles when set).
+    # "Not a tech role" -> not relevant, so no details are fetched for it.
+    import roles
+    got = roles.assign(conn, ai=ai, log=print)
+    if got:
+        print(f"Roles: {roles.summary(got)}")
 
 
 def main(argv=None):

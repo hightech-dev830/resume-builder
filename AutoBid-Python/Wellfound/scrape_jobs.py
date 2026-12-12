@@ -72,7 +72,7 @@ def classify(conn, use_ai=True):
     if use_ai and provider and todo and provider in ai_settings.NO_BROWSER:
         if not ai_settings.api_key_problem(provider):
             ai = ai_settings.make_ai("relevance")
-    rf = RelevanceFilter(ai=ai, log=print)
+    rf = RelevanceFilter(ai=None, log=print)     # the AI sorts unclear titles into roles below
     if todo:
         print(f"Relevance: sorting {len(todo)} jobs ...")
         decisions = rf.classify([(r["id"], r["title"], r["dept"]) for r in todo])
@@ -85,6 +85,12 @@ def classify(conn, use_ai=True):
         rf.reopen_false_negatives(conn)
     except Exception:
         pass
+    # role + relevance % of every new job (rules; the AI for unclear titles when set).
+    # "Not a tech role" -> not relevant, so no details are fetched for it.
+    import roles
+    got = roles.assign(conn, ai=ai, log=print)
+    if got:
+        print(f"Roles: {roles.summary(got)}")
 
 
 def main(argv=None):

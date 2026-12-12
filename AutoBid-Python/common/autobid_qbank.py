@@ -4,8 +4,10 @@
     {
       "questions": {key: {key, platform, question, type, form, note, choices, asked_in_jobs,
                           answer, updated_at}},
-      "profile":   {key: value}
+      "profile":   {key: value}      (old single My profile: now only the seed of profile #1)
     }
+
+My profile = the ACTIVE profile of the Profiles tab (common/profiles.py, data/profiles.json).
 
 The first time a bot runs, the file is created from the answers and profile that were
 shared in Supabase (tables autobid_questions / autobid_profile), so nothing is lost. After
@@ -189,14 +191,12 @@ def delete_unanswered(keys, platform: str):
 # ------------------------------------------------------------------ My profile
 
 def fetch_profile(platform=None) -> dict:
-    return dict(_read(_platform(platform))["profile"])
+    """The ACTIVE profile's personal info (Profiles tab, data/profiles.json)."""
+    import profiles
+    return dict(profiles.active(_platform(platform))["personal"])
 
 
 def upsert_profile(values: dict, platform=None):
-    """Save profile fields {key: value} (only the given keys change)."""
-    platform = _platform(platform)
-
-    def apply(data):
-        for k, v in (values or {}).items():
-            data["profile"][k] = "" if v is None else str(v)
-    _change(platform, apply)
+    """Save fields {key: value} of the ACTIVE profile (only the given keys change)."""
+    import profiles
+    profiles.update_personal(values, _platform(platform))

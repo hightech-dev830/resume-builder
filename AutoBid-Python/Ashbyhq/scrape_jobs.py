@@ -236,7 +236,7 @@ def classify(conn, use_ai):
         else:
             ai = ai_settings.make_ai("relevance")
             print(f"  unclear titles are sorted by {ai.label}")
-    rf = RelevanceFilter(ai=ai, log=print)
+    rf = RelevanceFilter(ai=None, log=print)     # the AI sorts unclear titles into roles below
     if not todo:
         print("Relevance: nothing new to sort.")
     else:
@@ -252,6 +252,12 @@ def classify(conn, use_ai):
               f"({', '.join(f'{m}:{n}' for (r, m), n in sorted(counts.items(), key=str) if r)} relevant)")
     # Re-open Data Analyst / IT Specialist / Solutions Engineer etc. wrongly marked NO before
     rf.reopen_false_negatives(conn)
+    # role + relevance % of every new job (rules; the AI for unclear titles when set).
+    # "Not a tech role" -> not relevant, so no details are fetched for it.
+    import roles
+    got = roles.assign(conn, ai=ai, log=print)
+    if got:
+        print(f"Roles: {roles.summary(got)}")
 
 
 def main(argv=None):

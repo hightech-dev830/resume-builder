@@ -217,7 +217,7 @@ class RelevanceFilter:
         Returns how many jobs were reopened."""
         rows = conn.execute(
             "SELECT id, title, COALESCE(NULLIF(dept_path, ''), department, '') dept "
-            "FROM jobs WHERE is_active=1 AND relevant=0").fetchall()
+            "FROM jobs WHERE is_active=1 AND relevant=0 AND COALESCE(role, '') != 'none'").fetchall()
         n = 0
         for r in rows:
             if rule_decision(r["title"], r["dept"] or "") is not True:

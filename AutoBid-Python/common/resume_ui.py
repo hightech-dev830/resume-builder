@@ -4,9 +4,9 @@ Saved in resume_settings-<bot>.json (common/resume_settings.py), used only by th
   - Resume prompt          what the tailored resume should say
   - Cover letter prompt
   - Question prompt        how the application questions are answered (from the tailored resume)
-  - Base resume JSON       your resume (basics, work, education, skills, …) the AI tailors
   - JSON structure         (read only) the output rules + JSON schema the AI must return
-  - Template, output folder and file name of the PDFs
+  - Output folder of the PDFs
+The base resume, template and PDF file name belong to each profile (Profiles tab).
 """
 from __future__ import annotations
 
@@ -30,13 +30,8 @@ class ResumeTab:
 
         top = ttk.Frame(self.tab)
         top.pack(fill="x")
-        ttk.Label(top, text="Template").grid(row=0, column=0, sticky="w")
-        self.template = ttk.Combobox(top, state="readonly", width=18)
-        self.template.grid(row=0, column=1, sticky="w", padx=(6, 18))
-        ttk.Label(top, text="File name").grid(row=0, column=2, sticky="w")
-        self.file_base = ttk.Entry(top, width=18)
-        self.file_base.grid(row=0, column=3, sticky="w", padx=(6, 2))
-        ttk.Label(top, text="_Resume.pdf", foreground="#777").grid(row=0, column=4, sticky="w", padx=(0, 18))
+        ttk.Label(top, text="Base resume, template and PDF file name: per profile (Profiles tab).",
+                  foreground="#777").grid(row=0, column=0, columnspan=5, sticky="w")
         ttk.Label(top, text="Output folder").grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.out_dir = ttk.Entry(top, width=70)
         self.out_dir.grid(row=1, column=1, columnspan=4, sticky="ew", padx=(6, 4), pady=(6, 0))
@@ -54,9 +49,6 @@ class ResumeTab:
                                       "(see JSON structure) are added after it automatically.")
         self.cover = self._text_page("Cover letter prompt", "cover_prompt",
                                      "How the cover letter is written (from the tailored resume + the job).")
-        self.base = self._text_page("Base resume JSON", "base_resume",
-                                    "Your resume as JSON (basics, work, education, skills, …). The AI tailors "
-                                    "it per job; facts not returned by the AI keep this text.", mono=True)
         self.answer = self._text_page("Question prompt", "answer_prompt",
                                       "How the application questions are answered. After the resume is made, "
                                       "the AI gets this prompt + My profile + the tailored resume JSON + the job "
@@ -65,8 +57,9 @@ class ResumeTab:
         self.inner.add(page, text="JSON structure (read only)")
         ttk.Label(page, foreground="#666", wraplength=900, text=(
             "What the AI must return for each job (output rules + JSON schema of the bot's resume "
-            "engine). The answer is merged into your base resume JSON, rendered with the template "
-            "and saved as <folder>/<bot>/<date>/<Company>/<Role>/<file name>_Resume.pdf + resume.json.")
+            "engine). The answer is merged into the profile's base resume JSON, rendered with the "
+            "profile's template and saved as <folder>/<bot>/<profile>/<date>/<Company>/<Role>/"
+            "<file name>_Resume.pdf + resume.json.")
         ).pack(anchor="w")
         self.schema = ScrolledText(page, wrap="none", font=("Consolas", 9), height=10)
         self.schema.pack(fill="both", expand=True, pady=(4, 0))
@@ -83,8 +76,6 @@ class ResumeTab:
         bar.pack(fill="x")
         ttk.Label(bar, text=note, foreground="#666", wraplength=760).pack(side="left")
         ttk.Button(bar, text="Built-in default", command=lambda: self._default(key)).pack(side="right")
-        if key == "base_resume":
-            ttk.Button(bar, text="Check / format JSON", command=self._format_base).pack(side="right", padx=6)
         box = ScrolledText(page, wrap="none" if mono else "word",
                            font=("Consolas", 9) if mono else ("Segoe UI", 9), undo=True)
         box.pack(fill="both", expand=True, pady=(4, 0))
@@ -130,17 +121,14 @@ class ResumeTab:
 
     def _show(self, d, s):
         self.defaults = d
-        self.template["values"] = [t["id"] for t in d["templates"]]
-        self.template.set(s["template"])
-        for e, v in ((self.file_base, s["file_base"]), (self.out_dir, s["output_dir"])):
-            e.delete(0, "end")
-            e.insert(0, v)
+        self.out_dir.delete(0, "end")
+        self.out_dir.insert(0, s["output_dir"])
         self._set(self.prompt, s["prompt"])
         self._set(self.cover, s["cover_prompt"])
         self._set(self.answer, s["answer_prompt"])
-        self._set(self.base, json.dumps(s["base_resume"], indent=2, ensure_ascii=False))
         self._set(self.schema, d["rules"].strip() + "\n\n" + json.dumps(d["schema"], indent=2), readonly=True)
-        self.status.config(text=f"Saved in {rs.path().name} — used only by this bot.", foreground="#666")
+        self.status.config(text=f"Saved in {rs.path().name} — used only by this bot. Profile now: "
+                                f"{s.get('profile_name') or '-'}", foreground="#666")
 
     def _default(self, key):
         if not self.defaults:
@@ -149,57 +137,29 @@ class ResumeTab:
             "prompt": (self.prompt, self.defaults["prompt"]),
             "cover_prompt": (self.cover, self.defaults["coverPrompt"]),
             "answer_prompt": (self.answer, rs.DEFAULT_ANSWER_PROMPT),
-            "base_resume": (self.base, json.dumps(self.defaults["base"], indent=2, ensure_ascii=False)),
         }[key]
         if messagebox.askyesno("Built-in default", "Replace the text with the built-in default?\n"
                                                    "(Nothing is saved until you press Save.)"):
             self._set(box, value)
             box.edit_modified(True)
 
-    def _parse_base(self):
-        try:
-            base = json.loads(self.base.get("1.0", "end"))
-        except json.JSONDecodeError as e:
-            return None, f"not valid JSON: {e.msg} (line {e.lineno}, column {e.colno})"
-        return base, rs.check_base_resume(base)
-
-    def _format_base(self):
-        base, problem = self._parse_base()
-        if base is not None:
-            self._set(self.base, json.dumps(base, indent=2, ensure_ascii=False))
-            self.base.edit_modified(True)
-        if problem:
-            messagebox.showwarning("Base resume JSON", problem)
-        else:
-            self.status.config(text="Base resume JSON is valid.", foreground="#1a7f37")
-
     def save(self):
-        base, problem = self._parse_base()
-        if problem:
-            messagebox.showerror("Not saved", f"Base resume JSON: {problem}")
-            self.inner.select(2)
-            return
         prompt = self.prompt.get("1.0", "end").strip()
         if len(prompt) < 50:
             messagebox.showerror("Not saved", "The resume prompt is (almost) empty.")
             self.inner.select(0)
             return
         try:
-            saved = rs.save({
+            rs.save({
                 "prompt": prompt,
                 "cover_prompt": self.cover.get("1.0", "end").strip(),
                 "answer_prompt": self.answer.get("1.0", "end").strip() or rs.DEFAULT_ANSWER_PROMPT,
-                "base_resume": base,
-                "template": self.template.get() or "kevin",
                 "output_dir": self.out_dir.get().strip() or str(rs.DEFAULT_DIR),
-                "file_base": self.file_base.get().strip(),
             })
         except Exception as e:
             messagebox.showerror("Not saved", str(e))
             return
-        self.file_base.delete(0, "end")
-        self.file_base.insert(0, saved["file_base"])
-        for box in (self.prompt, self.cover, self.base, self.answer):
+        for box in (self.prompt, self.cover, self.answer):
             box.edit_modified(False)
         self.status.config(text=f"✓ Saved in {rs.path().name} — the next resume uses it.", foreground="#1a7f37")
         self.log(f"✓ Resume settings saved ({rs.path().name}).\n")

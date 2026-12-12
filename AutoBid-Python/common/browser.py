@@ -10,6 +10,9 @@ Mail inbox (Gmail) for Greenhouse security codes — separate from every bid bot
 
   AutoBid-Python/.browser-profile-mail
 
+Wellfound and mail logins belong to one person: every profile but the first gets its own
+folder (".browser-profile-wellfound-<profile>", ".browser-profile-mail-<profile>").
+
 Set AUTOBID_BOT in that bot's config.py (ashby / greenhouse / wellfound) before
 importing this module (or call open_browser(..., bot=\"ashby\")).
 Use bot=\"mail\" (or open_mail_browser) for the Gmail profile.
@@ -46,13 +49,28 @@ MAIL_PREP_URLS = (
 )
 
 
+# Logins that belong to ONE person: each profile (Profiles tab) gets its own folder for these,
+# e.g. .browser-profile-wellfound-austin_mccarty-1a2b. The first profile keeps the old folder.
+_PER_PROFILE = {"wellfound", "mail"}
+
+
+def _profile_suffix():
+    """Folder suffix of the active profile of this bot ("" = the bot's original folders)."""
+    try:
+        import profiles
+        return str(profiles.active().get("browser") or "")
+    except Exception:
+        return ""
+
+
 def get_profile_dir(bot=None):
     """Profile folder for this bot (or AUTOBID_BOT / shared legacy)."""
     name = (bot or os.environ.get("AUTOBID_BOT") or "").strip().lower()
     folder = _BOT_DIRS.get(name)
-    path = _ROOT / folder if folder else _SHARED
+    suffix = _profile_suffix() if name in _PER_PROFILE else ""
+    path = _ROOT / (folder + suffix) if folder else _SHARED
     path.mkdir(parents=True, exist_ok=True)
-    if name != "mail":
+    if name != "mail" and not suffix:      # a new person's folder starts empty (no one else's logins)
         _seed_from_shared(path)
     return path
 

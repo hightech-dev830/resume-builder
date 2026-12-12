@@ -4,7 +4,7 @@
 
 Flow:
   1. Collect jobs from companies.csv (public Greenhouse boards API — no login)
-  2. Fill Answers / My profile
+  2. Fill Answers / Profiles (one per candidate)
   3. Open mail browser once → sign in to Gmail used on applications
   4. Make resume (optional) → Apply (Greenhouse Chrome + mail Chrome for security codes)
 """
@@ -25,9 +25,10 @@ from tkinter.scrolledtext import ScrolledText
 from config import BASE_DIR, BATCH_SIZE, PAUSE_FLAG, STOP_FLAG
 import answers as bank_mod
 import ai_settings
-import profile_fields as pf
 from resume_ui import ResumeTab
+from profiles_ui import ProfilesMixin
 import db
+import roles
 from prepare_ui import PREPARE_LABEL, PrepareAnswersMixin
 
 PY = sys.executable.replace("pythonw.exe", "python.exe")
@@ -233,7 +234,7 @@ class CompanyPicker(tk.Toplevel):
         self.destroy()
 
 
-class App(PrepareAnswersMixin, tk.Tk):
+class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("AutoBid · Greenhouse")
@@ -272,9 +273,11 @@ class App(PrepareAnswersMixin, tk.Tk):
         body.add(self.tabs, weight=4)
         self._jobs_tab()
         self._answers_tab()
+        self._profiles_tab()
         self._run_tab()
         self._ai_tab()
         self.resume_tab = ResumeTab(self.tabs, log=lambda t: self.log(t))
+        self._attach_switcher()
         self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         logf = ttk.LabelFrame(body, text="Log", padding=6)
@@ -310,6 +313,7 @@ class App(PrepareAnswersMixin, tk.Tk):
             side="left", padx=(16, 0))
         ttk.Button(top, text="Open mail browser", command=self.open_mail_browser).pack(
             side="left", padx=(8, 0))
+        self._profile_switcher(top).pack(side="left", padx=(16, 0))
         # Where Apply reads Greenhouse security codes (setting kept in data/app_settings.json)
         ttk.Label(top, text="Codes from").pack(side="left", padx=(12, 4))
         self.mail_pick = ttk.Combobox(top, width=8, state="readonly", values=["Gmail", "Outlook"])
@@ -367,6 +371,11 @@ class App(PrepareAnswersMixin, tk.Tk):
         self.f_relevant.set("relevant")
         self.f_relevant.pack(side="left", padx=(4, 12))
         self.f_relevant.bind("<<ComboboxSelected>>", lambda e: self.load_jobs())
+        ttk.Label(bar, text="Relevance").pack(side="left")
+        self.f_role = ttk.Combobox(bar, width=30, state="readonly", values=roles.FILTERS)
+        self.f_role.set("any %")
+        self.f_role.pack(side="left", padx=(4, 12))
+        self.f_role.bind("<<ComboboxSelected>>", lambda e: self.load_jobs())
         ttk.Label(bar, text="Status").pack(side="left")
         self.f_status = ttk.Combobox(bar, width=12, state="readonly",
                                      values=["all", "applied + later"] + db.STATUSES)
@@ -383,20 +392,14 @@ class App(PrepareAnswersMixin, tk.Tk):
         self.f_posted.bind("<<ComboboxSelected>>", lambda e: self.load_jobs())
         ttk.Button(bar, text="Today's jobs", style="Accent.TButton",
                    command=self.show_todays_jobs).pack(side="left", padx=(0, 12))
-        ttk.Button(bar, text="Collect jobs", command=self.collect).pack(side="right")
-        ttk.Button(bar, text="Collect today's jobs", command=self.collect_today).pack(
-            side="right", padx=4)
-        ttk.Button(bar, text="Fetch", command=self.fetch_details).pack(side="right", padx=4)
 
         bar = ttk.Frame(tab)
         bar.pack(fill="x", pady=(0, 6))
-        ttk.Label(bar, text="Answers").pack(side="left")
         self.f_answers = ttk.Combobox(bar, width=28, state="readonly", values=[
             # "✓ all (ready to apply)" includes jobs whose only gaps AI will write (salary, essays, …)
             "any", "✓ all (ready to apply)", "missing answers", "AI essay needed", "no details yet"])
         self.f_answers.set("any")
-        self.f_answers.pack(side="left", padx=(4, 12))
-        self.f_answers.bind("<<ComboboxSelected>>", lambda e: self.load_jobs())
+        # not shown: the AI answers every question, so there is nothing to filter by (stays "any")
         ttk.Label(bar, text="Resume").pack(side="left")
         self.f_resume = ttk.Combobox(bar, width=13, state="readonly",
                                      values=["any", "✓ ready", "not made yet"])
@@ -413,8 +416,10 @@ class App(PrepareAnswersMixin, tk.Tk):
         ttk.Checkbutton(bar, text="Hide companies I applied to",
                         variable=self.f_hide_applied_co,
                         command=self.load_jobs).pack(side="left", padx=(8, 0))
-        self.job_count = ttk.Label(bar, text="", style="Stat.TLabel")
-        self.job_count.pack(side="left", padx=12)
+        ttk.Button(bar, text="Collect jobs", command=self.collect).pack(side="right")
+        ttk.Button(bar, text="Collect today's jobs", command=self.collect_today).pack(
+            side="right", padx=4)
+        ttk.Button(bar, text="Fetch", command=self.fetch_details).pack(side="right", padx=4)
 
         split = ttk.PanedWindow(tab, orient="horizontal")
         split.pack(fill="both", expand=True)
@@ -434,13 +439,13 @@ class App(PrepareAnswersMixin, tk.Tk):
         self.current_id = None
         self._checked = set()
         self.job_headings = {}
-        self.sort_col, self.sort_desc = None, False
+        self.sort_col, self.sort_desc = "rel", True     # most relevant first (then newest)
         self.posted_dates = {}
         for c, label, w in [
                 ("status", "Status", 75), ("company", "Company", 90), ("title", "Title", 200),
                 ("posted", "Posted", 70), ("location", "Location", 110), ("pay", "Pay", 100),
                 ("ready", "Answers", 90), ("resume", "Resume", 52), ("apply", "Apply", 72),
-                ("rel", "Relevant", 70)]:
+                ("rel", "Relevance", 150)]:
             self.job_headings[c] = label
             self.jobs.heading(c, text=label, command=lambda c=c: self.sort_jobs(c, toggle=True))
             self.jobs.column(c, width=w, anchor="w",
@@ -454,6 +459,8 @@ class App(PrepareAnswersMixin, tk.Tk):
         self.jobs.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")
+        self.job_count = ttk.Label(left, text="", style="Stat.TLabel")   # count, just under the table
+        self.job_count.grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 0))
         left.rowconfigure(0, weight=1)
         left.columnconfigure(0, weight=1)
         self.jobs.bind("<<TreeviewSelect>>", lambda e: self._sync_checks())
@@ -531,21 +538,8 @@ class App(PrepareAnswersMixin, tk.Tk):
         tab = ttk.Frame(self.tabs, padding=8)
         self.answers_tab = tab
         self.tabs.add(tab, text="  Answers  ")
-        split = ttk.PanedWindow(tab, orient="horizontal")
-        split.pack(fill="both", expand=True)
-
-        box = ttk.LabelFrame(split, text="  My profile (this bot only)  ", padding=10)
-        bar = ttk.Frame(box)
-        bar.pack(side="bottom", fill="x", pady=(8, 0))
-        self.p_saved = ttk.Label(bar, text="", foreground="#1a7f37")
-        self.p_saved.pack(side="left")
-        ttk.Button(bar, text="Save profile", style="Accent.TButton",
-                   command=self.save_profile).pack(side="right")
-        form, self.p_entries = pf.profile_ui(box, self.bank["profile"])
-        form.pack(fill="both", expand=True)
-        split.add(box, weight=1)
-
-        right = ttk.Frame(split, padding=(10, 0, 0, 0))
+        # My profile (name, email, …) is in the Profiles tab: one per candidate
+        right = ttk.Frame(tab)
         top = ttk.Frame(right)
         top.pack(fill="x")
         ttk.Label(top, text="Required questions (Greenhouse bank)", style="H.TLabel").pack(
@@ -559,9 +553,7 @@ class App(PrepareAnswersMixin, tk.Tk):
                    command=self.prepare_answers_for_questions).pack(side="right", padx=(0, 8))
         self.q_kind = ttk.Combobox(top, state="readonly", width=24,
                                      values=["You answer", "AI writes (text / essays)", "All required"])
-        self.q_kind.set("You answer")
-        self.q_kind.bind("<<ComboboxSelected>>", lambda e: self.load_bank_list())
-        self.q_kind.pack(side="right", padx=(0, 12))
+        self.q_kind.set("All required")   # not shown: the AI answers every question
         self.answers_filter_ids = None
         self.answers_filter_keys = None
         self.q_filter_bar = ttk.Frame(right)
@@ -637,7 +629,7 @@ class App(PrepareAnswersMixin, tk.Tk):
         self._answer_ignore = False
         self._answer_save_after = None
         qframe.pack(fill="both", expand=True, pady=(6, 6))
-        split.add(right, weight=3)
+        right.pack(fill="both", expand=True)
         self.selected_q = None
         self._update_q_headings()
         self.after(300, self.load_bank_list)
@@ -648,7 +640,7 @@ class App(PrepareAnswersMixin, tk.Tk):
         ttk.Label(tab, text=(
             "1) Collect: boards API list → descriptions + apply-form questions (?questions=true)\n"
             "2) AI tab → resume platform (Claude Code / API / …) — independent of Ashby\n"
-            "3) Fill Answers / My profile (Jobs Answers column updates after Collect)\n"
+            "3) Fill Answers / Profiles (Jobs Answers column updates after Collect)\n"
             "4) Open mail browser once → sign in to Gmail used on applications → close it\n"
             "5) Select jobs → Make resume → Apply (job-boards …/jobs/<id>)\n"
             "6) TWO Chromes: Greenhouse (form) + mail (8-char security codes from Gmail)"
@@ -709,6 +701,8 @@ class App(PrepareAnswersMixin, tk.Tk):
             params += chosen
         rows = self.conn.execute(
             sql + " ORDER BY COALESCE(published_at, first_seen_at) DESC", params).fetchall()
+        role_scores = roles.scores(BASE_DIR)
+        role_filter = self.f_role.get()
         if getattr(self, "company_btn", None):
             self.company_btn.config(
                 text="Companies: all ▾" if not chosen else (
@@ -761,9 +755,9 @@ class App(PrepareAnswersMixin, tk.Tk):
                 apply_cell = "…/" + apply.split("greenhouse.io/", 1)[-1][:40]
             else:
                 apply_cell = (apply[:36] + "…") if len(apply) > 36 else (apply or "—")
-            rel = {1: "yes", 0: "no"}.get(r["relevant"], "?")
-            if r["relevance_by"]:
-                rel += f" ({r['relevance_by']})"
+            if not roles.passes(role_filter, r["role"], role_scores):
+                continue
+            rel = roles.label(r["role"], role_scores)
             loc_show = loc[:40] if loc else (wpt or "—")
             status_cell, tags = r["status"], (r["status"],)
             if r["org"] in applied_orgs and r["status"] not in db.APPLIED_STATUSES:
@@ -814,6 +808,9 @@ class App(PrepareAnswersMixin, tk.Tk):
                 return -1
             n = float(m.group(1).replace(",", ""))
             return n * {"k": 1e3, "m": 1e6}.get(m.group(2).lower(), 1)
+        if col == "rel":   # "100% · Software" -> 100; "? unsorted" -> -1
+            m = re.match(r"(\d+)%", value or "")
+            return int(m.group(1)) if m else -1
         if col == "ready":
             return 0 if (value or "").startswith("✓") else int(re.sub(r"\D", "", value or "") or 99)
         return (value or "").lower()
@@ -822,7 +819,10 @@ class App(PrepareAnswersMixin, tk.Tk):
         if toggle:
             self.sort_desc = (not self.sort_desc) if self.sort_col == col else False
             self.sort_col = col
-        if col == "posted":
+        if col == "rel":      # relevance %, then newest first
+            key = lambda i: (self._sort_key("rel", self.jobs.set(i, "rel")),
+                             (self.posted_dates.get(i) or date.min).toordinal())
+        elif col == "posted":
             key = lambda i: (self.posted_dates.get(i) or date.min).toordinal()
         else:
             key = lambda i: self._sort_key(col, self.jobs.set(i, col))
@@ -964,7 +964,7 @@ class App(PrepareAnswersMixin, tk.Tk):
                 if bank_mod.ai_writable(i):
                     ans, tag = "(AI will write)", "ai"
                 elif (i["source"] or "").startswith("profile"):
-                    ans, tag = "MISSING - fill My profile", "missing"
+                    ans, tag = "MISSING - fill the profile", "missing"
                 else:
                     ans, tag = "MISSING - need your answer", "missing"
             else:
@@ -987,14 +987,10 @@ class App(PrepareAnswersMixin, tk.Tk):
         self.back_btn.pack(side="left")
         self.tabs.select(self.answers_tab)
         if source.startswith("profile."):
-            key = source.split(".", 1)[1]
-            entry = self.p_entries.get(key)
-            if entry:
-                entry.focus_set()
-                entry.select_range(0, "end")
-                self.e_question.config(
-                    text=f"\"{q['title']}\" comes from My profile — fill it and Save profile.")
-                self.e_note.config(text="")
+            self.tabs.select(self.profiles_tab.tab)
+            self.profiles_tab.focus_field(source.split(".", 1)[1])
+            self.log(f"\"{q['title']}\" comes from the profile (Profiles → Personal): "
+                     "fill it there and click Save profile.\n")
             return
         bk = q.get("bank_key") or db.bank_key(q.get("title") or "", q.get("type") or "String")
         idx = next((n for n, b in enumerate(self.bank["questions"]) if b["key"] == bk), None)
@@ -1144,6 +1140,7 @@ class App(PrepareAnswersMixin, tk.Tk):
 
     def show_todays_jobs(self):
         self.f_relevant.set("relevant")
+        self.f_role.set("any %")
         self.f_status.set("all")
         self.f_answers.set("any")
         self.f_resume.set("any")
@@ -1300,17 +1297,11 @@ class App(PrepareAnswersMixin, tk.Tk):
         else:
             messagebox.showinfo("Apply link", "No Apply link remembered for this job yet.")
 
-    def save_profile(self):
-        try:
-            vals = {k: e.get().strip() for k, e in self.p_entries.items()}
-            self.bank = bank_mod.set_profile(vals, self.bank)
-        except Exception as e:
-            messagebox.showerror("Not saved", str(e))
-            return
-        self.log("✓ Profile saved.\n")
+    def reload_after_profile_change(self):
+        """Another profile (or the active one was edited): its My profile, statuses, resumes."""
+        self.bank = bank_mod.load_bank()
         self.refresh_all()
-        if getattr(self, "p_saved", None):
-            self.p_saved.config(text=f"✓ Saved  {datetime.now().strftime('%H:%M:%S')}")
+        self.resume_tab.reload()
 
     def open_bot_browser(self):
         if self.proc and self.proc.poll() is None:

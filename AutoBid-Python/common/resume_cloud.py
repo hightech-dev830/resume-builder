@@ -128,9 +128,17 @@ def _find_id(source_url, resume_id=None):
         return int(resume_id)
     if not source_url:
         return None
-    rows = supa.request("GET", "resumes", {
-        "select": "id", "method": f"eq.{method()}", "source_url": f"eq.{source_url}",
-        "order": "id.desc", "limit": "1"}) or []
+    params = {"select": "id", "method": f"eq.{method()}", "source_url": f"eq.{source_url}",
+              "order": "id.desc", "limit": "1"}
+    # the same job can have a resume per profile: only this profile's row (by its email)
+    try:
+        import resume
+        email = resume.profile_contact()["email"]
+    except Exception:
+        email = ""
+    if email:
+        params["resume_json->basics->>email"] = f"ilike.{email}"
+    rows = supa.request("GET", "resumes", params) or []
     return rows[0]["id"] if rows else None
 
 

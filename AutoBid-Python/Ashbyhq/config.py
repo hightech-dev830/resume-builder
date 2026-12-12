@@ -10,6 +10,7 @@ DB_PATH = DATA_DIR / "ashbyhq.db"
 
 # Shared code for all AutoBid bots (browser AI, resume, notifications, bot checks).
 sys.path.insert(0, str(BASE_DIR.parent / "common"))
+import tempdir  # noqa: E402,F401  re-creates a missing TEMP folder (RDP sessions lose it)
 
 # Own Chrome profile (.browser-profile-ashby) so Greenhouse/Wellfound can bid in parallel.
 os.environ["AUTOBID_BOT"] = "ashby"

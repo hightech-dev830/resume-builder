@@ -2,7 +2,7 @@
 
     python app.py   (or AutoBid-Wellfound.bat)
 
-Flow: Collect company jobs → fill Answers/My profile → Apply
+Flow: Collect company jobs → fill Profiles (one per candidate) → Apply
   (apply opens ?autoOpenApplication=true, submits, then pauses on email verify).
 """
 import json
@@ -19,8 +19,9 @@ from tkinter.scrolledtext import ScrolledText
 
 from config import BASE_DIR, BATCH_SIZE, PAUSE_FLAG, STOP_FLAG, VERIFY_FLAG
 import answers as bank_mod
-import profile_fields as pf
+from profiles_ui import ProfilesMixin
 import db
+import roles
 
 PY = sys.executable.replace("pythonw.exe", "python.exe")
 SETTINGS_PATH = BASE_DIR / "data" / "app_settings.json"
@@ -38,7 +39,7 @@ def save_settings(s):
     SETTINGS_PATH.write_text(json.dumps(s, indent=2), encoding="utf-8")
 
 
-class App(tk.Tk):
+class App(ProfilesMixin, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("AutoBid · Wellfound")
@@ -65,14 +66,24 @@ class App(tk.Tk):
         top.pack(fill="x")
         ttk.Label(top, text="AutoBid · Wellfound", font=("Segoe UI Semibold", 16)).pack(side="left")
         ttk.Button(top, text="Open bot browser", command=self.open_bot_browser).pack(side="left", padx=12)
+        self._profile_switcher(top).pack(side="left", padx=(4, 0))
         self.stats = ttk.Label(top, text="", foreground="#444")
         self.stats.pack(side="right")
 
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, padx=10, pady=(0, 6))
         self._jobs_tab()
-        self._answers_tab()
+        self._profiles_tab(extra=[
+            ("password", "Password (Wellfound account)", "", "•"),
+            ("open_remote", "Open to remote", "true / false", ""),
+        ])
+        ttk.Label(self.profiles_tab.tab, foreground="#444", wraplength=900, text=(
+            "Personal fields map to Wellfound's default application fields. Each profile has its "
+            "own bot Chrome (its own Wellfound login): after switching, use Open bot browser and "
+            "sign in once. Email verification after Submit is done by you in the bot Chrome "
+            "window.")).pack(anchor="w", pady=(6, 0))
         self._run_tab()
+        self._attach_switcher()
 
         logf = ttk.LabelFrame(self, text="Log", padding=6)
         logf.pack(fill="both", expand=False, padx=10, pady=(0, 10))
@@ -99,20 +110,27 @@ class App(tk.Tk):
         self.f_rel.set("relevant")
         self.f_rel.pack(side="left", padx=4)
         self.f_rel.bind("<<ComboboxSelected>>", lambda e: self.load_jobs())
+        ttk.Label(bar, text="Relevance").pack(side="left", padx=(8, 0))
+        self.f_role = ttk.Combobox(bar, width=30, state="readonly", values=roles.FILTERS)
+        self.f_role.set("any %")
+        self.f_role.pack(side="left", padx=4)
+        self.f_role.bind("<<ComboboxSelected>>", lambda e: self.load_jobs())
         ttk.Button(bar, text="Collect jobs", command=self.collect).pack(side="right")
         ttk.Button(bar, text="Collect (limit 30)",
                    command=lambda: self.run_script(
                        ["collect.py", "--limit", "30"], "Collect (30 companies)")).pack(
             side="right", padx=4)
 
-        cols = ("chk", "status", "company", "title", "posted", "pay", "remote")
+        cols = ("chk", "rel", "status", "company", "title", "posted", "pay", "remote")
         self.jobs = ttk.Treeview(tab, columns=cols, show="headings", selectmode="extended")
-        for c, t, w in [("chk", "☐", 34), ("status", "Status", 80), ("company", "Company", 120),
+        for c, t, w in [("chk", "☐", 34), ("rel", "Relevance", 150), ("status", "Status", 80), ("company", "Company", 120),
                         ("title", "Title", 280), ("posted", "Posted", 120),
                         ("pay", "Pay", 120), ("remote", "Remote", 60)]:
             self.jobs.heading(c, text=t)
             self.jobs.column(c, width=w, stretch=c == "title")
         self.jobs.pack(fill="both", expand=True)
+        self.job_count = ttk.Label(tab, text="", foreground="#2e7d32")   # count, just under the table
+        self.job_count.pack(anchor="w", pady=(2, 0))
         self.jobs.bind("<Button-1>", self._on_click)
         btns = ttk.Frame(tab)
         btns.pack(fill="x", pady=6)
@@ -122,31 +140,13 @@ class App(tk.Tk):
         ttk.Button(btns, text="Dry run", command=lambda: self.apply(True)).pack(side="right", padx=4)
         ttk.Button(btns, text="Apply", command=lambda: self.apply(False)).pack(side="right")
 
-    def _answers_tab(self):
-        tab = ttk.Frame(self.tabs, padding=8)
-        self.tabs.add(tab, text="  Answers  ")
-        box = ttk.LabelFrame(tab, text="  My profile (this bot only)  ", padding=10)
-        box.pack(fill="both", expand=True)
-        bar = ttk.Frame(box)
-        bar.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Button(bar, text="Save profile", command=self.save_profile).pack(side="right")
-        form, self.p_entries = pf.profile_ui(box, self.bank["profile"], width=56, extra=[
-            ("password", "Password (Wellfound account)", "", "•"),
-            ("open_remote", "Open to remote", "true / false", ""),
-        ])
-        form.pack(fill="both", expand=True)
-        ttk.Label(tab, foreground="#444", wraplength=900, text=(
-            "These map to Wellfound's default application fields. Extra per-job questions "
-            "appear in the bank after Collect (stage 2). Email verification after Submit "
-            "is done by you in the bot Chrome window.")).pack(anchor="w", pady=10)
-
     def _run_tab(self):
         tab = ttk.Frame(self.tabs, padding=8)
         self.tabs.add(tab, text="  Run  ")
         ttk.Label(tab, text=(
             "1) Open bot browser → sign in to Wellfound\n"
             "2) Collect jobs (companies.csv → company /jobs pages → job details + questions)\n"
-            "3) Fill Answers / My profile\n"
+            "3) Fill Profiles (one per candidate: Wellfound login, answers)\n"
             "4) Select jobs → Apply  (uses ?autoOpenApplication=true)\n"
             "5) When email verify appears, enter the 6-digit code in Chrome, then Continue"
         ), justify="left").pack(anchor="w")
@@ -168,11 +168,16 @@ class App(tk.Tk):
             sql += " AND relevant=0"
         sql += " ORDER BY COALESCE(published_at, first_seen_at) DESC"
         rows = self.conn.execute(sql).fetchall()
+        # most relevant first (role %), then newest (the SQL order)
+        role_scores = roles.scores(BASE_DIR)
+        rows = [r for r in rows if roles.passes(self.f_role.get(), r["role"], role_scores)]
+        rows.sort(key=lambda r: -roles.pct(r["role"], role_scores))
         keep = set(self.jobs.selection())
         self.jobs.delete(*self.jobs.get_children())
         for r in rows:
             self.jobs.insert("", "end", iid=r["id"], values=(
                 "☑" if r["id"] in self._checked else "☐",
+                roles.label(r["role"], role_scores),
                 r["status"], r["company"] or r["org"], r["title"],
                 (r["published_at"] or r["first_seen_at"] or "")[:16],
                 r["compensation"] or "", "yes" if r["is_remote"] else "no"))
@@ -185,6 +190,8 @@ class App(tk.Tk):
             "SELECT COUNT(*) c FROM jobs WHERE is_active=1 AND relevant=1 AND status='ready'"
         ).fetchone()["c"]
         self.stats.config(text=f"{n} relevant · {ready} ready · {len(self._checked)} selected")
+        if hasattr(self, "job_count"):
+            self.job_count.config(text=f"{len(rows):,} jobs shown")
 
     def refresh(self):
         try:
@@ -231,10 +238,10 @@ class App(tk.Tk):
         if row and row["job_url"]:
             webbrowser.open(row["job_url"])
 
-    def save_profile(self):
-        vals = {k: e.get().strip() for k, e in self.p_entries.items()}
-        self.bank = bank_mod.set_profile(vals, self.bank)
-        messagebox.showinfo("Saved", "Profile saved (this bot only: Wellfound/data/answer_bank.json).")
+    def reload_after_profile_change(self):
+        """Another profile (or the active one was edited): its My profile and job statuses."""
+        self.bank = bank_mod.load_bank()
+        self.refresh()
 
     def open_bot_browser(self):
         if self.proc and self.proc.poll() is None:

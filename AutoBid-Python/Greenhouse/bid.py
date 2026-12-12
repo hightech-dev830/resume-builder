@@ -23,7 +23,9 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+import config  # noqa: F401  (first: puts AutoBid-Python/common on sys.path)
 import ai_answers
+from web_ai import one_chat
 import remote
 import ai_fill
 import answers as bank_mod
@@ -147,7 +149,8 @@ def ask_fields(ai, job, fields, items, bank, pdf):
     try:
         got, missing = ai_answers.ask(
             ai, asked, db.job_for_ai(job), bank=bank, pdf=pdf, site="Greenhouse",
-            known=ai_answers.known_answers(items, lambda it: _qget(it["q"], "title")))
+            known=ai_answers.known_answers(items, lambda it: _qget(it["q"], "title")),
+            thread=True)      # the same chat as the resume + answers
     except Exception as e:
         return [], [f"AI did not answer: {str(e).splitlines()[0][:200]}"]
     plan = [(fields[n], v, fields[n]["kind"] == "checkbox" and not fields[n].get("single"))
@@ -281,6 +284,14 @@ def fill_form(page, conn, ai, job, items, bank, fill_mode="ai", pdf=None, pre=No
 
 def apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_provider="gmail",
               fill_mode="ai"):
+    """One bid in ONE AI chat: resume -> answers -> bid (fields still empty before Submit go
+    on in that chat); then the chat history is deleted, so the next job starts clean."""
+    with one_chat(ai):
+        return _apply_one(ctx, conn, ai, job, items, dry_run, mail_page, mail_provider, fill_mode)
+
+
+def _apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_provider="gmail",
+               fill_mode="ai"):
     """One bid:
       1. AI chat: the tailored resume JSON
       2. AI, SAME chat thread: the answers to the collected questions (+ Question prompt,

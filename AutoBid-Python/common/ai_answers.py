@@ -103,6 +103,20 @@ def answer_prompt():
         return "Answer every job application question below for the candidate."
 
 
+# Every question gets an answer (never UNKNOWN): the AI picks what this candidate would say
+ANSWER_ALL = (
+    "Answer EVERY question - never leave one empty, never answer UNKNOWN. When the profile / "
+    "resume do not tell, give the answer this candidate would most likely give: "
+    "has a security clearance now -> No; able / willing to obtain a clearance, a background "
+    "check, a drug test, travel, the job's hours or location terms -> Yes; worked for this "
+    "company before, related to / referred by an employee, bound by a non-compete or other "
+    "agreement with a former employer, previously applied here -> No; counts and sizes "
+    "(users, team size, budget, years) -> a realistic number that fits the resume; "
+    "pronouns -> from the name / profile, or the decline option when there is one. "
+    "Work authorization and sponsorship always come from the profile."
+)
+
+
 def build_prompt(fields, profile, job, known, resume, site="job"):
     keys = [str(n) for n in range(len(fields))]
     example = "{" + ", ".join(f'"{k}": "..."' for k in keys) + "}"
@@ -111,8 +125,7 @@ def build_prompt(fields, profile, job, known, resume, site="job"):
     prof = {k: v for k, v in (profile or {}).items() if str(v or "").strip()}
     return (
         f"<instructions>\n{answer_prompt()}\n</instructions>\n\n"
-        f"This is a {site} application form. If the profile / resume do not tell and a question "
-        f"has no \"decline\" option, answer {UNKNOWN}.\n\n"
+        f"This is a {site} application form. {ANSWER_ALL}\n\n"
         f"<candidate_profile>\n{json.dumps(prof, indent=1, ensure_ascii=False)}\n</candidate_profile>\n\n"
         f"<resume>\n{resume}\n</resume>\n\n"
         f"<already_filled_on_this_form>\n{kn}\n</already_filled_on_this_form>\n\n"
@@ -188,8 +201,7 @@ def build_followup_prompt(fields, profile, known, site="job"):
         "The <resume> for this application is the tailored resume JSON you just wrote above "
         "(merged into the base profile above); the job description is above too.\n\n"
         f"<instructions>\n{answer_prompt()}\n</instructions>\n\n"
-        f"This is a {site} application form. If the profile / resume do not tell and a question "
-        f"has no \"decline\" option, answer {UNKNOWN}.\n\n"
+        f"This is a {site} application form. {ANSWER_ALL}\n\n"
         f"<candidate_profile>\n{json.dumps(prof, indent=1, ensure_ascii=False)}\n</candidate_profile>\n\n"
         f"<already_filled_on_this_form>\n{kn}\n</already_filled_on_this_form>\n\n"
         "<questions>\n" + "\n".join(_field_line(n, f) for n, f in enumerate(fields)) + "\n</questions>\n\n"

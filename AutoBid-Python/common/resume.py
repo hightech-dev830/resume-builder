@@ -5,7 +5,7 @@ common/resume_settings.py) and its own resume engine (common/engine via resume_b
   - the resume prompt, plus the engine's JSON output rules
   - the base resume JSON, the JSON schema and the merge rules
   - the PDF template and the output folder / file name
-  - the folder:  <output_dir>/<platform>/<date>/<Company>/<Role>/<file_base>_Resume.pdf
+  - the folder:  <output_dir>/<platform>/<profile>/<date>/<Company>/<Role>/<file_base>_Resume.pdf
                  + resume.json + job.txt
 The AI is the one chosen in the bot's AI tab (a CLI, an API key, or a chat page in the browser).
 """
@@ -26,10 +26,43 @@ _settings_cache = None
 _node = rs._node
 
 
+_STACK_RULES = {
+    "strict": ("Each job in <base_profile> may list \"stack\" (the technologies really used there) and "
+               "\"industry\" (what that company / product was). Keep every job to the technologies in its "
+               "stack: do not add a technology a job does not list."),
+    "adjacent": ("Each job in <base_profile> may list \"stack\" (the technologies really used there) and "
+                 "\"industry\" (what that company / product was). Build each job on its stack; close "
+                 "equivalents of the listed technologies are allowed when the job description asks for them."),
+}
+
+
+def _profile_rules(own):
+    """The active profile's stack flexibility + extra instructions, added to the prompt."""
+    base = own.get("base_resume") or {}
+    has_facts = any(isinstance(w, dict) and (w.get("stack") or w.get("industry")) for w in base.get("work") or [])
+    parts = []
+    if has_facts:
+        parts.append(_STACK_RULES.get(own.get("stack_mode") or "adjacent", _STACK_RULES["adjacent"])
+                     + " \"stack\" and \"industry\" are evidence only: never print them as fields.")
+    if (own.get("instructions") or "").strip():
+        parts.append("<extra_instructions>\n" + own["instructions"].strip() + "\n</extra_instructions>")
+    return ("\n\n" + "\n\n".join(parts)) if parts else ""
+
+
+def _active_profile_id():
+    try:
+        import profiles
+        return profiles.active_id(rs.bot())
+    except Exception:
+        return None
+
+
 def settings(reload=False):
-    """Prompt, base resume, schema, template and output folder of THIS bot (cached per run)."""
+    """Prompt, base resume, schema, template and output folder of THIS bot and the ACTIVE
+    profile (cached per run; made again when the active profile changes)."""
     global _settings_cache
-    if _settings_cache is None or reload:
+    if (_settings_cache is None or reload
+            or _settings_cache.get("profileId") != _active_profile_id()):
         own = rs.load()
         d = rs.defaults()
         out = Path(own["output_dir"]).expanduser()
@@ -37,17 +70,20 @@ def settings(reload=False):
         if not out.exists() and not out.parent.exists():
             print(f"  ! resume folder {out} does not exist on this PC; using {FALLBACK_DIR}")
             out = FALLBACK_DIR
+        prompt = own["prompt"] + _profile_rules(own)
         _settings_cache = {
-            "instructions": own["prompt"],
+            "instructions": prompt,
             "rules": d["rules"],
-            "prompt": own["prompt"] + d["rules"],
+            "prompt": prompt + d["rules"],
             "coverPrompt": own["cover_prompt"],
             "base": own["base_resume"],
             "schema": d["schema"],
             "template": own["template"],
             "outputDir": str(out),
             "fileBase": own["file_base"],
-            "source": f"this bot's Resume tab ({rs.path().name})",
+            "profileId": own.get("profile_id"),
+            "profileName": own.get("profile_name") or "",
+            "source": f"this bot's Resume tab ({rs.path().name}) + profile {own.get('profile_name') or '-'}",
         }
     return _settings_cache
 
@@ -149,9 +185,11 @@ def render_resume(ai, job, written, source="bot"):
     company = job.get("company") or "Company"
     role = job.get("role") or "Role"
     platform = (source or "bot").strip().lower() or "bot"
-    # <output_dir>/<platform>/<date>/<Company>/<Role>/<file_base>_Resume.pdf
+    # <output_dir>/<platform>/<profile>/<date>/<Company>/<Role>/<file_base>_Resume.pdf
     #   e.g. .../Resume/ashby/2026-11-22/Titan_AI/Principal_Forward_Deployed_Engineer/KevinBurgess_Resume.pdf  (file_base KevinBurgess)
-    out_dir = (Path(s["outputDir"]) / platform / date.today().isoformat()
+    # each profile has its own folder: <output_dir>/<platform>/<profile>/<date>/...
+    out_dir = (Path(s["outputDir"]) / platform / safe_name(s.get("profileName") or "profile")
+               / date.today().isoformat()
                / safe_name(company) / safe_name(role, 90))
     file_base = s["fileBase"]
 

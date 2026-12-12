@@ -88,6 +88,9 @@ def connect():
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000")
+    # Sorts/temporary tables in RAM, not in a file in %TEMP%: when the disk is nearly full
+    # SQLite cannot create that file and fails with "unable to open database file".
+    conn.execute("PRAGMA temp_store = MEMORY")
     try:
         # WAL: the app can read while a collection writes (set once, stored in the DB file)
         conn.execute("PRAGMA journal_mode = WAL")
@@ -111,6 +114,12 @@ def connect():
     if "prepared" not in qcols:
         # per-job answer written by "Prepare answers" (JSON); Apply uses it first
         conn.execute("ALTER TABLE questions ADD COLUMN prepared TEXT")
+    # job statuses are kept per profile: the jobs table holds the ACTIVE profile's
+    import profile_state
+    profile_state.ensure(conn)
+    # role + relevance % (common/roles.py) for jobs that have none yet
+    import roles
+    roles.assign(conn, log=lambda *a: None)
     try:   # remote jobs only: Hybrid / On-site jobs still open for bidding -> 'skipped'
         import remote
         remote.skip_not_remote(conn)
