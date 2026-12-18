@@ -6,13 +6,13 @@ import { listTemplates } from './lib/templates.js';
 import { renderResumeHtml, renderCoverLetterHtml } from './lib/render.js';
 import { buildPrompt, customPrompt, fixPrompt, parseJson, mergeTailored, toText, fromText, isFullResumeJson, resumeFromJson, patchResumeJson, coverPrompt, cleanLetter, TAILOR_SCHEMA } from './lib/resume.js';
 import { atsScore, profileTechSet, quickMatch } from './lib/ats.js';
-import { relevance, ROLES } from './lib/roles.js';
+import { relevance, ROLES, SCORES, ORDER, setRoleScores } from './lib/roles.js';
 import { AUTO_MODES, parseTimes, formatTimes } from './lib/schedule.js';
 import { validate, issuesForModel } from './lib/validate.js';
 import { askChat, CHAT_SITES } from './lib/chat.js';
 import { FILL_ENGINES } from './lib/fill.js';
-import { CLAUDE_MODELS } from './lib/anthropic.js';
-import { openaiChat } from './lib/openai.js';
+import { CLAUDE_MODELS, CLAUDE_MODEL_NAMES, CLAUDE_CODE_MODELS } from './lib/anthropic.js';
+import { openaiChat, OPENAI_MODELS } from './lib/openai.js';
 import { htmlToPdf } from './lib/pdf.js';
 import { resumeDocx, coverDocx, styleFromHtml, DOCX_TYPE } from './lib/docx.js';
 import { emptyProfile, importProfile, PERSONAL_FIELDS, STACK_MODES, syncBasics, totalYears } from './lib/profiles.js';
@@ -123,10 +123,10 @@ function companyOf(app) {
   return (fromJson || app.company || 'Company').trim();
 }
 
-// Downloads/AutoBid/<profile>/<date>_<company>
+// Downloads/AutoBid/<profile>/<date>/<company>
 function appFolder(app, p) {
   const folder = (S.settings.downloads.folder || 'AutoBid').replace(/[\\/:*?"<>|]+/g, '_');
-  return `${folder}/${slug(p?.name || app.profileName || 'Profile')}/${localDay(app.createdAt || Date.now())}_${slug(companyOf(app), 50)}`;
+  return `${folder}/${slug(p?.name || app.profileName || 'Profile')}/${localDay(app.createdAt || Date.now())}/${slug(companyOf(app), 50)}`;
 }
 
 // where each download landed on disk (Chrome knows the full path once the download has started)
@@ -316,13 +316,16 @@ function jobFilters() {
 
 // relevance range as one slider with two handles (min and max, 0-100 % in steps of 5); 0-100 = any
 // the marks on the slider: every relevance level and the roles that have it
-const REL_MARKS = [...new Set(ROLES.map((r) => r[3]))].sort((a, b) => a - b)
-  .map((p) => ({ p, roles: ROLES.filter((r) => r[3] === p).map((r) => r[2]) }));
+// (your own % from Settings → Job roles & relevance)
+const NAMES = Object.fromEntries(ROLES.map(([k, n, short]) => [k, { n, short }]));
+const relMarks = () => [...new Set(ORDER.map((k) => SCORES[k]))].sort((a, b) => a - b)
+  .map((p) => ({ p, roles: ORDER.filter((k) => SCORES[k] === p).map((k) => NAMES[k].short) }));
 const relText = (lo, hi) => (lo <= 0 && hi >= 100 ? 'any' : `${lo}% – ${hi}%`);
 function relSlider(f) {
   const lo = f.relMin === '' || f.relMin == null ? 0 : Number(f.relMin);
   const hi = f.relMax === '' || f.relMax == null ? 100 : Number(f.relMax);
-  return `<div class="range2" style="--lo:${lo}%;--hi:${hi}%" title="Relevance of the role, as in the Python bots: 100 Software, 90 AI / ML, 80 DevOps / Data, 70 Security / Architecture, 65 Hardware, 60 Consulting / Program, 55 Product, 50 QA / Solutions / Eng management, 0 not tech">
+  const REL_MARKS = relMarks();
+  return `<div class="range2" style="--lo:${lo}%;--hi:${hi}%" title="Relevance of the role: ${esc([...REL_MARKS].reverse().map((m) => `${m.p} ${m.roles.join(' / ')}`).join(', '))}">
     <div class="lbl"><span>Relevance</span><b>${relText(lo, hi)}</b></div>
     <div class="track"><div class="fill"></div>${REL_MARKS.map((m) => `<i class="dot${m.p >= lo && m.p <= hi ? ' on' : ''}" style="left:${m.p}%"></i>`).join('')}
       <input type="range" min="0" max="100" step="5" value="${lo}" data-rel="min" aria-label="Lowest relevance"${lo === hi && lo >= 50 ? ' style="z-index:2"' : ''}>
@@ -896,7 +899,9 @@ function viewProfileEdit() {
   let body = '';
   if (P.tab === 'personal') {
     body = PERSONAL_FIELDS.map(([group, fields]) => `<fieldset><legend>${esc(group)}</legend><div class="grid2">${fields.map(([k, label, type]) =>
-      `<div><label class="f">${esc(label)}</label><input class="in" data-pf="${k}" type="${type || 'text'}" value="${esc(d.personal?.[k] || '')}"></div>`).join('')}</div></fieldset>`
+      `<div><label class="f">${esc(label)}</label>${type === 'password'
+        ? `<div class="pw"><input class="in" data-pf="${k}" type="password" autocomplete="off" value="${esc(d.personal?.[k] || '')}"><button type="button" data-act="pwToggle" title="Show / hide">${I.eye}</button></div>`
+        : `<input class="in" data-pf="${k}" type="${type || 'text'}" value="${esc(d.personal?.[k] || '')}">`}</div>`).join('')}</div></fieldset>`
       + (group === 'Background' ? educationEditor(d) : '')).join('')
       + `<fieldset><legend>Other answers for the AI</legend><textarea class="in" data-pf="other_info" rows="4" placeholder="Anything forms ask that is not above, e.g. clearance, travel, preferences">${esc(d.personal?.other_info || '')}</textarea></fieldset>`;
   } else if (P.tab === 'experience') {
@@ -984,15 +989,23 @@ function viewSettings() {
   const s = S.settings;
   const inp = (path, label, type = 'text', ph = '') => `<label class="f">${label}</label><input class="in" data-s="${path}" type="${type}" value="${esc(path.split('.').reduce((o, k) => o?.[k], s) ?? '')}" placeholder="${esc(ph)}">`;
   const sel = (path, label, options) => `<label class="f">${label}</label><select class="in" data-s="${path}">${options.map(([v, l]) => opt(v, l, path.split('.').reduce((o, k) => o?.[k], s))).join('')}</select>`;
+  // a model list; a saved name that is not in the list (typed earlier) stays as an extra choice
+  const pick = (path, label, list) => {
+    const cur = String(path.split('.').reduce((o, k) => o?.[k], s) ?? '');
+    const hit = list.find(([v]) => v.toLowerCase() === cur.toLowerCase());
+    const opts = hit ? list : [...list, [cur, cur]];
+    const val = hit ? hit[0] : cur;
+    return `<label class="f">${label}</label><select class="in" data-s="${path}">${opts.map(([v, l]) => opt(v, l, val)).join('')}</select>`;
+  };
   const chk = (path, label) => `<label class="check" style="margin:7px 0"><input type="checkbox" data-s="${path}"${path.split('.').reduce((o, k) => o?.[k], s) ? ' checked' : ''}>${label}</label>`;
-  return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>Settings</h2></div>
+  return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>Settings</h2><span class="sp"></span><button class="btn sm ghost" data-act="gotoRoles" title="Order and relevance % of the job roles">Job roles</button></div>
   <div class="card"><h3>AI</h3>
     ${sel('ai.resumeEngine', 'Resume writer', Object.entries(ENGINES))}
     <div class="dim" style="margin-top:4px">DeepSeek / ChatGPT chat use your signed-in account in a browser tab (no API cost). OpenAI API needs the key below.</div>
     ${inp('ai.openaiKey', 'OpenAI API key (form answers, cover letters, API resumes)', 'password', 'sk-…')}
-    <div class="grid2"><div>${inp('ai.openaiModel', 'Model for form answers', 'text', 'gpt-5-mini')}</div><div>${inp('ai.resumeModel', 'Model for API resumes', 'text', 'gpt-5')}</div></div>
+    <div class="grid2"><div>${pick('ai.openaiModel', 'Model for form answers', OPENAI_MODELS)}</div><div>${pick('ai.resumeModel', 'Model for API resumes', OPENAI_MODELS)}</div></div>
     ${inp('ai.claudeKey', 'Claude API key (Claude key)', 'password', 'sk-ant-…')}
-    <div class="grid2"><div>${sel('ai.claudeModel', 'Claude API model', CLAUDE_MODELS.map((m) => [m, m]))}</div><div>${inp('ai.claudeCodeModel', 'Claude Code model (blank = default)', 'text', 'sonnet')}</div></div>
+    <div class="grid2"><div>${pick('ai.claudeModel', 'Claude API model', CLAUDE_MODELS.map((m) => [m, CLAUDE_MODEL_NAMES[m]]))}</div><div>${pick('ai.claudeCodeModel', 'Claude Code model', CLAUDE_CODE_MODELS)}</div></div>
     ${inp('ai.claudeCodeUrl', 'Claude Code bridge address', 'text', 'http://127.0.0.1:8765')}
     <div class="dim" style="margin-top:4px">Claude Code uses your Claude login on this computer: keep <span class="mono">node extension-v2/bridge/claude-code-bridge.js</span> running while you fill. DeepSeek, ChatGPT and Claude use your signed-in chat tab.</div>
     ${sel('ai.coverEngine', 'Cover letter writer', Object.entries(ENGINES))}
@@ -1004,7 +1017,7 @@ function viewSettings() {
   <div class="card"><h3>Autofill</h3>
     ${sel('ai.fillEngine', 'AI for auto-fill answers (the job\'s own questions)', Object.entries(FILL_ENGINES))}
     ${chk('ai.fillUseApi', 'Use API key (OpenAI / ChatGPT / DeepSeek / Claude): answer through the API, without opening the AI site')}
-    ${s.ai.fillUseApi && s.ai.fillEngine === 'deepseek' ? inp('ai.deepseekKey', 'DeepSeek API key (platform.deepseek.com)', 'password', 'sk-…') : ''}
+    ${(s.ai.fillUseApi && s.ai.fillEngine === 'deepseek') || s.ai.fillEngine === 'deepseekKey' ? inp('ai.deepseekKey', 'DeepSeek API key (platform.deepseek.com)', 'password', 'sk-…') : ''}
     <div class="dim" style="margin:2px 0 8px">${fillEngineNote(s.ai)}</div>
     ${chk('fill.showButton', 'Show the autofill button on the right edge of pages')}${chk('fill.uploadCover', 'Upload the cover letter where a form asks for one (after you generate it)')}
     ${sel('fill.fileType', 'Resume file to upload', [['pdf', 'PDF'], ['docx', 'Word (.docx)']])}
@@ -1024,8 +1037,18 @@ function viewSettings() {
     ${inp('jobs.jsearchKey', 'JSearch (RapidAPI) key', 'password')}
     <label class="f">Your company job boards, one per line as <code>platform:slug</code> (the slug is the name in the company's jobs URL). Platforms: greenhouse, lever, ashby, smartrecruiters, workable, recruitee, bamboohr, breezy, personio, rippling. The built-in list (about 5,800 companies, more found on each fetch) is fetched as well when "Built-in company list" is on.</label>
     <textarea class="in mono" data-s="jobs.boards" rows="8">${esc(s.jobs.boards)}</textarea></div>
+  <div class="card" id="rolesCard"><h3>Job roles &amp; relevance</h3>
+    <div class="dim">Your target roles first: move them with the arrows and give each its relevance %. The % is the job's relevance in the job list (the slider and the chip on each job). Saved with "Save settings".</div>
+    <div class="roles">${ORDER.map((k, i) => `<div class="role-row" data-role="${k}"><span class="num">${i + 1}</span>
+      <button type="button" class="btn sm ghost" data-act="roleMove" data-d="-1" title="Up">↑</button><button type="button" class="btn sm ghost" data-act="roleMove" data-d="1" title="Down">↓</button>
+      <span class="nm" title="${esc(NAMES[k].n)}">${esc(NAMES[k].n)}</span><input class="in" type="number" min="0" max="100" step="5" value="${SCORES[k]}"><span class="pc">%</span></div>`).join('')}</div>
+    <div class="row" style="margin-top:8px"><button type="button" class="btn sm ghost" data-act="rolesSort">Sort by %</button><button type="button" class="btn sm ghost" data-act="rolesReset">Reset to defaults</button></div></div>
   <div class="card"><h3>Supabase sync</h3><div class="dim">Turn it on or off on the sign-in screen (log out first). Now: ${S.session?.mode === 'supabase' ? `synced with ${esc(hostOf(s.supabase.url))}` : 'local mode, this PC only'}.</div></div>
   <div class="footer-act"><button class="btn" data-act="saveSettings">Save settings</button></div>`;
+}
+
+function renumberRoles() {
+  $app.querySelectorAll('.role-row .num').forEach((n, i) => { n.textContent = i + 1; });
 }
 
 function collectSettings() {
@@ -1038,6 +1061,8 @@ function collectSettings() {
     for (const k of path.slice(0, -1)) o = o[k] ||= {};
     o[path[path.length - 1]] = v;
   }
+  const rows = [...$app.querySelectorAll('[data-role]')];
+  if (rows.length) (patch.jobs ||= {}).roles = rows.map((r) => [r.dataset.role, Number(r.querySelector('input').value) || 0]);
   return patch;
 }
 
@@ -1076,8 +1101,8 @@ const actions = {
     S.menu = !S.menu;
     render();
   },
-  pwToggle: () => {
-    const p = document.getElementById('lp');
+  pwToggle: (el) => {
+    const p = el.closest('.pw')?.querySelector('input') || document.getElementById('lp');
     p.type = p.type === 'password' ? 'text' : 'password';
   },
   logout: async () => {
@@ -1418,8 +1443,29 @@ const actions = {
     toast('Exported to Downloads (without secrets).', 'ok');
   },
 
+  gotoRoles: () => document.getElementById('rolesCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+  // the role rows move in the page; "Save settings" stores their order and %
+  roleMove: (el) => {
+    const row = el.closest('.role-row');
+    const to = Number(el.dataset.d) < 0 ? row.previousElementSibling : row.nextElementSibling?.nextElementSibling;
+    if (Number(el.dataset.d) < 0 && !to) return;
+    row.parentElement.insertBefore(row, to || null);
+    renumberRoles();
+  },
+  rolesSort: () => {
+    const box = $app.querySelector('.roles');
+    [...box.children].sort((a, b) => Number(b.querySelector('input').value) - Number(a.querySelector('input').value)).forEach((r) => box.appendChild(r));
+    renumberRoles();
+  },
+  rolesReset: async () => {
+    S.settings = await store.saveSettings({ jobs: { roles: [] } });
+    setRoleScores([]);
+    toast('Job roles reset to the defaults.', 'ok');
+    render();
+  },
   saveSettings: async () => {
     S.settings = await store.saveSettings(collectSettings());
+    setRoleScores(S.settings.jobs.roles);
     S.jobsNextRun = await send({ type: 'jobs:schedule' }).catch(() => 0);
     toast('Settings saved.', 'ok');
     render();
@@ -1619,6 +1665,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 (async () => {
   S.settings = await store.getSettings();
+  setRoleScores(S.settings.jobs.roles);
   S.session = await store.getSession();
   if (S.session) {
     await loadData();

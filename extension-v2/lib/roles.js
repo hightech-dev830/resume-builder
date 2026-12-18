@@ -34,3 +34,16 @@ export function relevance(title) {
   }
   return r;
 }
+
+// Your own % and order per role (Settings → Job roles & relevance): [[key, pct], ...] in your order.
+// Roles left out keep the % above and go after yours. An empty list = the defaults.
+const DEFAULT_SCORES = { ...SCORES };
+export let ORDER = ROLES.map(([k]) => k);
+export function setRoleScores(list) {
+  const keys = ROLES.map(([k]) => k);
+  const mine = (Array.isArray(list) ? list : []).filter((x) => Array.isArray(x) && keys.includes(x[0]));
+  Object.assign(SCORES, DEFAULT_SCORES);
+  for (const [k, p] of mine) if (p !== '' && p != null && Number.isFinite(Number(p))) SCORES[k] = Math.max(0, Math.min(100, Math.round(Number(p))));
+  ORDER = [...new Set([...mine.map(([k]) => k), ...keys])];
+  memo.clear();
+}

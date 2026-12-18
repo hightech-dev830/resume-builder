@@ -46,13 +46,25 @@ export const categoryOf = (title) => (CATEGORIES.find(([, re]) => re.test(title)
 export const seniorityOf = (title, hint = '') => (SENIORITY.find(([, re]) => re.test(`${title} ${hint}`)) || ['Mid'])[0];
 export const platformOf = (url) => (PLATFORMS.find(([, re]) => re.test(String(url || ''))) || [''])[0];
 
-function workMode(text, remoteFlag) {
-  if (remoteFlag === true) return 'Remote';
+// Remote / Hybrid / Onsite. The board's own workplace type (Ashby workplaceType, Lever workplaceType, ...)
+// wins over its "remote" flag: Ashby marks Hybrid jobs isRemote=true as well.
+export function workMode(text, remoteFlag, workplace = '') {
+  const w = String(workplace || '');
+  if (/hybrid/i.test(w)) return 'Hybrid';
+  if (/on.?site|in.?office|office/i.test(w)) return 'Onsite';
+  if (/remote/i.test(w)) return 'Remote';
   const t = String(text || '');
+  if (/\bhybrid\b/i.test(t)) return 'Hybrid';
+  if (remoteFlag === true) return 'Remote';
   if (/\bhybrid\b/i.test(t)) return 'Hybrid';
   if (/\b(remote|anywhere|work from home|wfh|distributed)\b/i.test(t)) return 'Remote';
   return t ? 'Onsite' : 'Remote';
 }
+
+// the description says the job is hybrid / in the office some days ("Hybrid: 3 days a week in the office")
+const OFFICE_DAYS = /\bhybrid\s*(role|position|work|schedule|model|setup|arrangement|environment|opportunity|:|\()|\bhybrid\b[^.\n]{0,60}\b(office|on-?site|in[- ]person|days?)\b|\b(\d|one|two|three|four)\s*(\+\s*)?(days?|x)\s*(a|per|\/|each)\s*week\b[^.\n]{0,40}\b(office|on-?site|in[- ]person)|\b(in[- ]office|in the office|on-?site|in[- ]person)\b[^.\n]{0,30}\b(\d|one|two|three|four)\s*(days?|x)\s*(a|per|\/|each)\s*week/i;
+const FULLY_REMOTE = /\b(fully|100%|completely|entirely|100 %) remote\b|\bremote[- ]first\b|\bwork from anywhere\b/i;
+export const officeInText = (text) => OFFICE_DAYS.test(String(text || '')) && !FULLY_REMOTE.test(String(text || ''));
 
 function jobType(s) {
   const t = String(s || '').toLowerCase().replace(/[_-]/g, ' ');
@@ -83,7 +95,10 @@ function make(source, o) {
     title,
     company: String(o.company || '').trim(),
     location: loc || (o.remote ? 'Remote' : ''),
-    workMode: workMode(`${loc} ${o.remoteText || ''} ${title}`, o.remote),
+    workMode: (() => {
+      const m = workMode(`${loc} ${o.modeText || ''} ${title}`, o.remote, o.remoteText);
+      return m === 'Remote' && officeInText(description) ? 'Hybrid' : m;
+    })(),
     type: jobType(o.type) || 'Full-time',
     url: o.url || applyUrl,
     applyUrl,
@@ -206,7 +221,7 @@ const fetchers = {
       const d = await getJson(`https://api.adzuna.com/v1/api/jobs/${s.adzunaCountry || 'us'}/search/${page}?${q}`);
       out.push(...(d.results || []).map((j) => make('adzuna', {
         id: j.id, title: j.title, company: j.company?.display_name, url: j.redirect_url, description: j.description, type: `${j.contract_time || ''} ${j.contract_type || ''}`,
-        location: j.location?.display_name, remoteText: j.title + ' ' + j.description, postedAt: j.created,
+        location: j.location?.display_name, modeText: j.title + ' ' + j.description, postedAt: j.created,
         salaryMin: j.salary_min || null, salaryMax: j.salary_max || null, currency: j.salary_min ? (s.adzunaCountry === 'gb' ? 'GBP' : 'USD') : ''
       })));
       if ((d.results || []).length < 50) break;
@@ -267,7 +282,7 @@ function parseBoards(text) {
 
 // a job worth keeping before its description is fetched: recent, a tech title (with "tech jobs only"),
 // remote (the Jobs page shows remote jobs), and not on LinkedIn / Indeed / iCIMS
-const keepBoardJob = (s, o) => worthIt(s, o.title, o.postedAt) && workMode(`${o.location || ''} ${o.remoteText || ''} ${o.title || ''}`, o.remote) === 'Remote'
+const keepBoardJob = (s, o) => worthIt(s, o.title, o.postedAt) && workMode(`${o.location || ''} ${o.title || ''}`, o.remote, o.remoteText) === 'Remote'
   && !BLOCKED_SITES.test(String(o.url || '')) && !BLOCKED_SITES.test(String(o.applyUrl || ''));
 
 // each platform: list(slug) -> raw postings in make()'s shape; detail(slug, o) -> the full description (optional)
@@ -397,7 +412,8 @@ async function fetchBoards(list, s, note = () => {}) {
           } catch { /* keep the posting without its description */ }
         });
       }
-      out.push(...kept.filter((o) => worthIt(s, o.title, o.postedAt)).map((o) => make(kind, o)));
+      // the full description can still say hybrid / office days: those are dropped too
+      out.push(...kept.filter((o) => worthIt(s, o.title, o.postedAt)).map((o) => make(kind, o)).filter((j) => j.workMode === 'Remote'));
     } catch (err) {
       // a company that left the platform / renamed its board is normal in a long list: only count those
       if (!/answered 404/.test(err.message)) errors.push(`${kind}:${slug}: ${err.message}`);
@@ -550,11 +566,17 @@ export async function fetchAll(settings, onProgress = () => {}) {
 
 // ---------- cache ----------
 
+const CACHE_V = 2;
 export async function getCache() {
   const { jobs } = await chrome.storage.local.get('jobs');
   if (!jobs) return { fetchedAt: 0, items: [], report: [] };
-  // a list saved before the blocked sites / stricter duplicate check: clean it now
-  return { ...jobs, items: uniqueJobs((jobs.items || []).filter((j) => !isBlocked(j))) };
+  // a list saved before the blocked sites / stricter duplicate check: clean it now. Lists from before
+  // CACHE_V took Ashby's Hybrid jobs for remote ones: their company-board jobs are dropped (the next
+  // fetch brings back the remote ones), and any job whose text says hybrid / office days is marked Hybrid
+  const old = (jobs.v || 1) < CACHE_V;
+  const items = (jobs.items || []).filter((j) => !isBlocked(j) && !(old && BOARD_KINDS[j.source]))
+    .map((j) => (j.workMode === 'Remote' && officeInText(j.description) ? { ...j, workMode: 'Hybrid' } : j));
+  return { ...jobs, items: uniqueJobs(items) };
 }
 
 export async function refresh(settings, onProgress) {
@@ -565,7 +587,7 @@ export async function refresh(settings, onProgress) {
   const byId = new Map(prev.items.filter((j) => j.postedAt >= cutoff).map((j) => [j.id, j]));
   for (const j of jobs) byId.set(j.id, j);
   const items = uniqueJobs([...byId.values()].filter((j) => !isBlocked(j)).sort((a, b) => b.postedAt - a.postedAt)).slice(0, MAX_JOBS);
-  const cache = { fetchedAt: Date.now(), items, report };
+  const cache = { v: CACHE_V, fetchedAt: Date.now(), items, report };
   await chrome.storage.local.set({ jobs: cache });
   return cache;
 }

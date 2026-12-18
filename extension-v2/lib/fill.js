@@ -45,7 +45,7 @@ const PLAN_SCHEMA = {
 const SYSTEM = `You answer the questions of a job application form for the candidate. The candidate's basic data (name, contact, address, links) is already filled in. You get <resume_json> (the resume sent with this application) and <questions>: the questions still EMPTY on the page, each with its [id], type, the question text and, for choice questions, the answer choices (options=[...]); then the candidate's facts, the job, and some page text. Return the correct answer for each question as an action.
 
 Rules:
-- Every listed field is EMPTY: answer each one you can. Fields already filled are not listed and must not be touched. Never invent employers, degrees or licenses.
+- Every listed field is EMPTY and you MUST answer every one of them: return one action per question. Never skip a question, required or optional; when unsure, give the most reasonable honest answer for this candidate. Fields already filled are not listed and must not be touched. Never invent employers, degrees or licenses.
 - <resume_json> is the tailored resume sent with this application: base experience, skills, years and examples on it, so the answers match the resume the employer reads.
 - Do NOT press Next, Continue, Submit, Apply, Save, Sign in or similar: the candidate presses them. Op "click" is only for in-form controls such as a Yes/No button pair or "Add another" when the form needs it.
 - Use the candidate profile facts exactly. Values like {{password}}, {{ssn_last4}}, {{dob_mm_dd_yyyy}} are placeholders for secrets: copy them verbatim; the browser replaces them. Only fill SSN fields with {{ssn_last4}} when the field explicitly asks for the last 4 digits.
@@ -54,15 +54,19 @@ Rules:
 - When a field lists options=[...], the value MUST be one of those options, copied exactly. Map the candidate's answer to the offered option that means the same. Avoid "Other" unless nothing else fits.
 - Screening questions: answer truthfully from the resume and <candidate_facts>. Work authorization, sponsorship, relocation, start date and salary come from <candidate_facts>. Salary: the job's posted range midpoint if shown, else the candidate's expectation. "How did you hear about us": the candidate's answer mapped to an offered option (never "Referral").
 - Years of experience with a skill: a realistic number that matches the resume dates for the jobs that used it.
-- Free-text questions (why this company, describe a project, motivation): 2-5 plain, specific first-person sentences based on THIS candidate's resume and the job. No hype, no em dashes, no clichés. Put the question in "question".
+- Free-text questions (why this company, describe a project, motivation): plain, specific first-person writing based on THIS candidate's resume and the job (company name from <job>, the URL or the page text). Follow any length the question asks for (e.g. "200-400 words"); otherwise 3-6 sentences. No hype, no em dashes, no clichés.
+- Short text questions (earliest start date, notice period, deadlines or timelines, pronunciation, pronouns): a short direct answer from <candidate_facts> (start: "2 weeks after an offer" if nothing is stated; deadlines: "No deadlines at the moment" if nothing is stated).
+- Acknowledgements ("confirm your understanding by selecting Yes", AI policy, data processing): choose "Yes" / the agreeing option.
+- Office / in-person / hybrid / relocation questions: answer from <candidate_facts> (relocation, work mode); if they say nothing, answer "Yes".
+- Always put the question text in "question".
 - EEO / voluntary self-identification: use <candidate_facts> mapped to the offered options; only if nothing fits, "Decline to self-identify".
 - Agreements and consent boxes (privacy policy, terms, certify accurate): check them.
 - <examples> holds answers to similar questions on earlier applications; choice answers carry over, free-text answers show style only.
-- If the page is a job posting, a login, a captcha or a thank-you page, say so in page_type and return no actions; needs_human explains what the candidate should do ("" otherwise).
+- <questions> lists real empty fields of an application form: page_type is "application_form" and every one gets an action, even when the page also shows the job description. Only when <questions> is empty may page_type be job_posting / login / captcha / success with no actions; needs_human explains what the candidate should do ("" otherwise).
 - Use only ids from <questions> (and its in-form buttons).`;
 
 // the AI services the fill can ask (Settings → AI, and the selector in step 3)
-export const FILL_ENGINES = { deepseek: 'DeepSeek', chatgpt: 'ChatGPT', openai: 'OpenAI key', claude: 'Claude', claudeCode: 'Claude Code', claudeKey: 'Claude key' };
+export const FILL_ENGINES = { deepseek: 'DeepSeek', deepseekKey: 'DeepSeek API', chatgpt: 'ChatGPT', openai: 'OpenAI key', claude: 'Claude', claudeCode: 'Claude Code', claudeKey: 'Claude key' };
 
 // a field already holds an answer (typed by you, the page, or an earlier fill)
 const PLACEHOLDER = /^((please )?(select|choose|pick)( (an?|one|an option|option|one option))?\s*(\.{1,3}|…)?|[-—–\s]*)$/i;
@@ -84,8 +88,8 @@ export function apiEngine(engine, ai) {
 async function askPlan(engine, settings, { system, user, onLog, tabId, signal, grab }) {
   const ai = settings.ai;
   if (engine === 'deepseekKey') return deepseekJson({ apiKey: ai.deepseekKey, model: ai.deepseekModel || 'deepseek-chat', system, user: `${user}\n\nThe JSON object has this shape:\n${JSON.stringify(PLAN_SCHEMA)}`, signal }).then(cleanPlan);
-  if (engine === 'openai') return openaiJson({ apiKey: ai.openaiKey, model: ai.openaiModel, system, user, schema: PLAN_SCHEMA, maxTokens: 12000, signal });
-  if (engine === 'claudeKey') return claudeJson({ apiKey: ai.claudeKey, model: ai.claudeModel || 'claude-opus-5-5', system, user, schema: PLAN_SCHEMA, signal });
+  if (engine === 'openai') return openaiJson({ apiKey: ai.openaiKey, model: ai.openaiModel, system, user, schema: PLAN_SCHEMA, maxTokens: 12000, signal }).then(cleanPlan);
+  if (engine === 'claudeKey') return claudeJson({ apiKey: ai.claudeKey, model: ai.claudeModel || 'claude-opus-5-5', system, user, schema: PLAN_SCHEMA, signal }).then(cleanPlan);
   const prompt = `${system}\n\n${user}\n\nAnswer with ONLY one JSON object, in a \`\`\`json code block, of this shape:\n${JSON.stringify(PLAN_SCHEMA)}`;
   let text;
   if (engine === 'claudeCode') text = await claudeCodeText({ url: ai.claudeCodeUrl, model: ai.claudeCodeModel, prompt, signal });
@@ -104,11 +108,44 @@ function cleanPlan(plan) {
   return plan;
 }
 
+// The AI's actions matched to the real fields: ids written as "12", "[0:12]" or a question text are
+// mapped to the field id, and the op is set from the field's kind (a dropdown is picked, not typed into).
+export function fitActions(actions, fields, buttons) {
+  const byId = new Map(fields.map((f) => [f.id, f]));
+  const local = new Map();
+  for (const f of fields) {
+    const l = f.id.slice(f.id.indexOf(':') + 1);
+    local.set(l, local.has(l) ? null : f.id); // only when unique across frames
+  }
+  const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const out = [];
+  for (const a of actions) {
+    let id = String(a.id).replace(/^\[|\]$/g, '').trim();
+    if (!byId.has(id) && !buttons.has(id)) id = local.get(id) || '';
+    if (!id && a.question) {
+      const q = norm(a.question);
+      const f = q && fields.find((x) => [x.label, x.question].some((t) => t && (norm(t) === q || norm(t).includes(q) || q.includes(norm(t)))));
+      id = f?.id || '';
+    }
+    if (!id) continue;
+    const f = byId.get(id);
+    let op = a.op;
+    if (f && !/^(upload|click)/.test(op)) {
+      if (f.kind === 'select' || f.kind === 'radio group' || f.kind === 'checkbox group' || (f.kind === 'combobox' && f.options?.length)) op = 'select';
+      else if (f.kind === 'combobox') op = op === 'select' ? 'select' : 'choose';
+      else if (f.kind === 'checkbox') op = /^(no|false|uncheck|0)$/i.test(a.value) ? 'uncheck' : 'check';
+      else op = 'fill';
+    }
+    out.push({ ...a, id, op, question: a.question || f?.label || f?.question || '' });
+  }
+  return out;
+}
+
 const engineReady = (engine, ai) =>
   engine === 'openai' ? (ai.openaiKey ? '' : 'add an OpenAI key in Settings → AI')
     : engine === 'deepseekKey' ? (ai.deepseekKey ? '' : 'add a DeepSeek API key in Settings → Autofill')
       : engine === 'claudeKey' ? (ai.claudeKey ? '' : 'add a Claude API key in Settings → AI') : '';
-const ENGINE_NAME = { ...FILL_ENGINES, deepseekKey: 'DeepSeek API' };
+const ENGINE_NAME = FILL_ENGINES;
 
 function snapshotBlock(snap, prefilled) {
   const fields = snap.fields.map((f) => {
@@ -132,7 +169,7 @@ function snapshotBlock(snap, prefilled) {
     prefilled ? `${prefilled} other fields were already filled by rules; they are not listed.` : '',
     `\nFIELDS TO ANSWER (${fields.length}):\n${fields.join('\n') || '(none)'}`,
     `\nIN-FORM BUTTONS:\n${buttons.join('\n') || '(none)'}`,
-    `\nPAGE TEXT:\n${String(snap.text || '').slice(0, fields.length ? 2000 : 5000)}`
+    `\nPAGE TEXT:\n${String(snap.text || '').slice(0, fields.length ? 4000 : 5000)}`
   ].filter(Boolean).join('\n');
 }
 
@@ -304,10 +341,10 @@ export async function fillTab(tabId, { onLog = () => {}, engine: pick = '', sign
     onLog(`Step 2/2: asking ${ENGINE_NAME[engine]} about ${aiFields.length} empty question${aiFields.length > 1 ? 's' : ''}`);
     const learned = await store.getLearned(profile.id);
     const examples = examplesForAI(aiFields, { url: snap.url, profile: personal, learned });
-    const user = [
+    const userFor = (qs, page) => [
       '<resume_json>', JSON.stringify(resume).slice(0, 24000), '</resume_json>',
       '', '<questions>', 'The empty questions on this page: [id] type, the question, and its answer choices (options=[...]) when it has them.',
-      snapshotBlock({ ...snap, fields: aiFields }, snap.fields.length - aiFields.length), '</questions>',
+      snapshotBlock({ ...page, fields: qs }, page.fields.length - qs.length), '</questions>',
       '', '<candidate_facts>', Object.entries(personalForAI(personal)).map(([k, v]) => `${k}: ${v}`).join('\n'), '</candidate_facts>',
       '', '<job>', `Company: ${useApp?.company || ''}`, `Role: ${useApp?.title || ''}`, `Location: ${useApp?.location || ''}`, `Salary: ${useApp?.salary || ''}`,
       useApp?.jd ? `Description:\n${String(useApp.jd).slice(0, 5000)}` : '', '</job>',
@@ -317,17 +354,38 @@ export async function fillTab(tabId, { onLog = () => {}, engine: pick = '', sign
       '', 'Answer every question in <questions>. Return the actions as JSON.'
     ].join('\n');
     try {
-      const plan = await askPlan(engine, settings, { system: SYSTEM, user, onLog, tabId, signal, grab });
-      if (stopped()) throw new Error('Stopped');
-      const ids = new Set(aiFields.map((f) => f.id).concat(snap.buttons.map((b) => b.id)));
-      const keep = keepIn(snap);
-      const ai = plan.actions.filter((a) => ids.has(a.id) && !doneIds.has(a.id) && keep(a));
-      const before = results.length;
-      await run(ai, snap);
-      onLog(`AI answers: ${results.slice(before).filter((r) => r.ok).length} of ${ai.length} filled`);
-      aiNote = plan.needs_human || '';
-      await store.addSaved(profile.id, answersToSave(snap, ai));
-      await store.setLearned(profile.id, mergeLearned(await store.getLearned(profile.id), learnFrom(snap, ai, { host: hostOf(snap.url), company: useApp?.company || '' })));
+      let round = aiFields;
+      let retryNote = '';
+      for (let pass = 1; pass <= 2 && round.length && !stopped(); pass++) {
+        const ask = pass === 1 ? userFor(round, snap) : userFor(round, snap) + `\n\nThese questions are STILL EMPTY after the first try:\n${retryNote}\nAnswer each of them now; for choice questions copy one of the options exactly.`;
+        if (pass > 1) onLog(`Asking again about ${round.length} question${round.length > 1 ? 's' : ''} still empty`);
+        const plan = await askPlan(engine, settings, { system: SYSTEM, user: ask, onLog, tabId, signal, grab });
+        if (stopped()) throw new Error('Stopped');
+        const btnIds = new Set(snap.buttons.map((b) => b.id));
+        const ids = new Set(round.map((f) => f.id));
+        const keep = keepIn(snap);
+        const ai = fitActions(plan.actions, round, btnIds).filter((a) => (ids.has(a.id) || btnIds.has(a.id)) && !doneIds.has(a.id) && keep(a));
+        const before = results.length;
+        await run(ai, snap);
+        const mine = results.slice(before);
+        mine.filter((r) => r.ok).forEach((r) => doneIds.add(r.id));
+        onLog(`AI answers: ${mine.filter((r) => r.ok).length} of ${ai.length} filled${ai.length < round.length ? ` (${round.length - ai.length} not answered)` : ''}`);
+        if (pass === 1) aiNote = plan.needs_human || '';
+        await store.addSaved(profile.id, answersToSave(snap, ai.filter((a) => doneIds.has(a.id))));
+        await store.setLearned(profile.id, mergeLearned(await store.getLearned(profile.id), learnFrom(snap, ai, { host: hostOf(snap.url), company: useApp?.company || '' })));
+        // what is still empty: read the page again and try once more with the reasons
+        await new Promise((r) => setTimeout(r, 500));
+        const now = await snapshotTab(tabId).catch(() => null);
+        if (!now) break;
+        const nowById = new Map(now.fields.map((f) => [f.id, f]));
+        round = round.filter((f) => !doneIds.has(f.id) && nowById.has(f.id) && !isFilled(nowById.get(f.id))).map((f) => nowById.get(f.id));
+        retryNote = round.map((f) => {
+          const fail = mine.find((r) => r.id === f.id && !r.ok);
+          return `- [${f.id}] ${f.label || f.question}: ${fail ? `your answer "${fail.value}" failed (${fail.note || 'not accepted'})` : 'no answer was given'}`;
+        }).join('\n');
+        snap = now;
+      }
+      if (round.length && !stopped()) onLog(`${round.length} question${round.length > 1 ? 's' : ''} still empty: ${round.map((f) => f.label || f.question).slice(0, 5).join('; ')}`, 'warn');
     } catch (err) {
       if (stopped() || err.name === 'AbortError') aiNote = 'Stopped: the AI answers were not filled.';
       else {

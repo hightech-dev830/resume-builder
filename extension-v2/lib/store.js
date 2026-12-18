@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS = {
     query: 'software engineer',
     adzunaId: '', adzunaKey: '', adzunaCountry: 'us',
     jsearchKey: '',
+    roles: [],                      // Settings → Job roles & relevance: [[role key, %], ...] in your order ([] = defaults)
     sources: { remotive: true, himalayas: true, jobicy: true, arbeitnow: true, remoteok: true, adzuna: true, jsearch: true, companies: true, boards: true },
     // company job boards (no key needed): greenhouse:<slug>, lever:<slug>, ashby:<slug>, one per line
     boards: [

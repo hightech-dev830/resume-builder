@@ -2,6 +2,10 @@
 // Used for form answers while filling, cover letters, and resumes when the resume engine is "OpenAI API".
 
 const URL_ = 'https://api.openai.com/v1/chat/completions';
+export const OPENAI_MODELS = [
+  ['gpt-5.2', 'GPT-5.2'], ['gpt-5.1', 'GPT-5.1'], ['gpt-5', 'GPT-5'], ['gpt-5-mini', 'GPT-5 mini (fast, cheap)'], ['gpt-5-nano', 'GPT-5 nano (cheapest)'],
+  ['gpt-4.1', 'GPT-4.1'], ['gpt-4.1-mini', 'GPT-4.1 mini'], ['gpt-4o', 'GPT-4o'], ['gpt-4o-mini', 'GPT-4o mini'], ['o4-mini', 'o4-mini']
+];
 const reasoning = (model) => /^(gpt-5|o\d)/.test(model);
 
 export async function openaiChat({ apiKey, model, system, user, schema, maxTokens = 6000, effort = 'low', signal }) {

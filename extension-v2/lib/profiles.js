@@ -31,7 +31,7 @@ export const PERSONAL_FIELDS = [
     ['veteran_status', 'Veteran status'], ['disability_status', 'Disability status'], ['sexual_orientation', 'Sexual orientation'], ['sms_consent', 'SMS consent']
   ]],
   ['Secrets (this PC only, never sent to AI or Supabase)', [
-    ['password', 'Account password for job sites', 'password'], ['ssn_last4', 'SSN last 4', 'password'], ['dob', 'Date of birth (YYYY-MM-DD)', 'password']
+    ['password', 'Account password for job sites', 'password'], ['ssn_last4', 'SSN last 4'], ['dob', 'Date of birth (YYYY-MM-DD)']
   ]]
 ];
 

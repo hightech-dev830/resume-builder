@@ -35,7 +35,7 @@ No server is needed. Data stays in the browser, and you can sync profiles and ap
 |---|---|
 | Profiles, applications (job details, JD, ATS score, risk, status, answers, cover letter text, file names) | `chrome.storage.local`, and Supabase tables `bid_profiles` / `bid_applications` when sync is on |
 | Tailored resume text and the files ready for upload | this PC only (`chrome.storage.local`) |
-| PDF / Word files, plus a `job.txt` | `Downloads/AutoBid/<Profile>/<date>_<Company>_<Title>/` |
+| PDF / Word files, plus a `job.txt` | `Downloads/AutoBid/<Profile>/<date>/<Company>/` |
 | API keys, profile secrets | this PC only, never synced |
 
 ## Supabase sync (optional)

@@ -31,6 +31,7 @@ a { color: var(--accent); text-decoration: none; }
 .login-card details input { padding: 8px 10px; font-size: 12px; }
 .pw { position: relative; }
 .pw button { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: 0; background: none; cursor: pointer; color: #8a8fa6; padding: 4px; }
+.pw .in { padding-right: 34px; }
 
 .logo { width: 46px; height: 46px; border-radius: 12px; display: flex; align-items: center; justify-content: center; color: #fff;
   background: linear-gradient(135deg, var(--accent), var(--accent2)); box-shadow: 0 8px 22px rgba(124, 108, 255, .4); }
@@ -228,3 +229,13 @@ legend { color: var(--muted); font-size: 12px; padding: 0 6px; }
 
 .ms .opts label .n { margin-left: auto; color: var(--dim); font-size: 11px; }
 .ms .opts label.none { opacity: .45; }
+
+/* Settings → Job roles & relevance */
+.roles { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.role-row { display: flex; align-items: center; gap: 4px; }
+.role-row .num { width: 18px; text-align: right; color: #8a8fa6; font-size: 11px; }
+.role-row .btn.sm { padding: 2px 7px; min-width: 0; }
+.role-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.role-row .in { width: 58px; padding: 4px 6px; }
+.role-row .pc { color: #8a8fa6; font-size: 11px; }
+.bar .sp { flex: 1; }
