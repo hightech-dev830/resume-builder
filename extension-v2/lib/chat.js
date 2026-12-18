@@ -166,7 +166,7 @@ export async function askChat(provider, message, { newChat = true, tabId = null,
   check();
 
   let before = st.count;
-  await call(tab.id, 'overlay', true, `Auto Bid is generating your application content with ${site.name}…`);
+  await call(tab.id, 'overlay', true, `Bid Assistant is generating your application content with ${site.name}…`);
   try {
     onStatus(`Sending the prompt to ${site.name}…`);
     const sent = await call(tab.id, 'send', message);

@@ -206,3 +206,25 @@ fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 4px 10px
 legend { color: var(--muted); font-size: 12px; padding: 0 6px; }
 .job-ed { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; background: var(--panel); }
 .job-ed .hd { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+
+/* relevance range: one slider, two handles */
+.range2 { grid-column: 1 / -1; background: var(--card); border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px 4px; }
+.range2 .lbl { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.range2 .lbl b { color: var(--text); font-weight: 600; }
+.range2 .track { position: relative; height: 22px; }
+.range2 .track::before, .range2 .fill { content: ''; position: absolute; top: 9px; height: 4px; border-radius: 4px; }
+.range2 .track::before { left: 0; right: 0; background: var(--line2); }
+.range2 .fill { left: var(--lo); right: calc(100% - var(--hi)); background: linear-gradient(90deg, var(--accent), var(--accent2)); }
+.range2 input[type=range] { position: absolute; left: -8px; top: 0; width: calc(100% + 16px); height: 22px; margin: 0; background: none; pointer-events: none; -webkit-appearance: none; appearance: none; }
+.range2 input[type=range]::-webkit-slider-runnable-track { background: none; height: 22px; }
+.range2 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; pointer-events: auto; width: 16px; height: 16px; margin-top: 3px; border-radius: 50%; background: #fff; border: 3px solid var(--accent); cursor: grab; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
+.range2 input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px var(--accentSoft); }
+.range2 .dot { position: absolute; top: 8px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--line2); border: 1px solid var(--bg); pointer-events: none; }
+.range2 .dot.on { background: #fff; }
+.range2 .track, .range2 .marks { margin: 0 8px; }
+.range2 .marks { position: relative; height: 15px; font-size: 10.5px; color: var(--dim); }
+.range2 .marks span { position: absolute; transform: translateX(-50%); cursor: pointer; padding: 0 1px; }
+.range2 .marks span:hover { color: var(--text); }
+
+.ms .opts label .n { margin-left: auto; color: var(--dim); font-size: 11px; }
+.ms .opts label.none { opacity: .45; }

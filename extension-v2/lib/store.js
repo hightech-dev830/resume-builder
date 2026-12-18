@@ -14,6 +14,9 @@ export const DEFAULT_SETTINGS = {
     openaiKey: '',
     openaiModel: 'gpt-5-mini',      // answers on forms, cover letters
     fillEngine: 'openai',           // step 3 answers: deepseek | chatgpt | openai | claude | claudeCode | claudeKey
+    fillUseApi: false,              // step 3 answers by API with your key (OpenAI / DeepSeek / Claude), no chat tab
+    deepseekKey: '',                // DeepSeek API key (platform.deepseek.com), for fillUseApi + DeepSeek
+    deepseekModel: 'deepseek-chat',
     claudeKey: '',                  // Anthropic API key (fillEngine claudeKey)
     claudeModel: 'claude-opus-5-5',
     claudeCodeUrl: 'http://127.0.0.1:8765', // bridge/claude-code-bridge.js
@@ -30,7 +33,7 @@ export const DEFAULT_SETTINGS = {
     query: 'software engineer',
     adzunaId: '', adzunaKey: '', adzunaCountry: 'us',
     jsearchKey: '',
-    sources: { remotive: true, himalayas: true, jobicy: true, arbeitnow: false, remoteok: true, adzuna: true, jsearch: true, boards: true },
+    sources: { remotive: true, himalayas: true, jobicy: true, arbeitnow: true, remoteok: true, adzuna: true, jsearch: true, companies: true, boards: true },
     // company job boards (no key needed): greenhouse:<slug>, lever:<slug>, ashby:<slug>, one per line
     boards: [
       'greenhouse:stripe', 'greenhouse:cloudflare', 'greenhouse:datadog', 'greenhouse:gitlab', 'greenhouse:airbnb', 'greenhouse:dropbox',
@@ -41,14 +44,18 @@ export const DEFAULT_SETTINGS = {
     ].join('\n'),
     techOnly: true,
     maxAgeDays: 14,
-    refreshHours: 6
+    refreshHours: 6,
+    // automatic fetch: 'off' | 'interval' (every refreshHours) | 'times' (autoTimes, this computer's clock)
+    autoMode: 'interval',
+    autoTimes: '08:00, 12:00, 16:00, 20:00',
+    autoWeekdays: false
   },
   fill: { showButton: true, uploadCover: true, fileType: 'pdf' },
   downloads: { folder: 'AutoBid' }
 };
 
-// Local login when Supabase sync is off: jkrjkr / jkrjkr
-const LOCAL_LOGIN = '03d2889f545da6239fdb131337ca94c1a8eea82c9b7aa065f9c571d5c838a70d';
+// Local login when Supabase sync is off: Admin / Admin (the username in any case)
+const LOCAL_LOGIN = 'a49fba1b65f7cac9fe79df7afa54a8f98786755e52c2f6c0c122dc21bbbd361e';
 
 const get = async (k, fallback) => (await chrome.storage.local.get(k))[k] ?? fallback;
 const set = (k, v) => chrome.storage.local.set({ [k]: v });
@@ -79,7 +86,8 @@ export async function login(username, password) {
   const s = await getSettings();
   if (cloudDb.configured(s.supabase)) {
     const auth = await cloudDb.signIn(s.supabase, username, password);
-    const sess = { ...auth, user: String(username).split('@')[0], mode: 'supabase' };
+    const typed = String(username).split('@')[0];
+    const sess = { ...auth, user: /^(admin|jkrjkr)$/i.test(typed) ? 'Admin' : typed, mode: 'supabase' };
     await set('session', sess);
     try {
       await pull();
@@ -93,8 +101,8 @@ export async function login(username, password) {
     }
     return sess;
   }
-  if ((await sha256Hex(`${username}:${password}`)) !== LOCAL_LOGIN) throw new Error('Invalid username or password');
-  const sess = { user: username, mode: 'local', uid: 'local' };
+  if ((await sha256Hex(`${String(username).trim().toLowerCase()}:${password}`)) !== LOCAL_LOGIN) throw new Error('Invalid username or password');
+  const sess = { user: 'Admin', mode: 'local', uid: 'local' };
   await set('session', sess);
   return sess;
 }
@@ -116,6 +124,13 @@ async function cloud() {
 export async function saveResumeRow(row, id = null) {
   const c = await cloud();
   return c ? cloudDb.saveResume(c.db, c.token, row, id) : null;
+}
+
+// the job's resume row in Supabase (made when its resume was downloaded) set to applied
+export async function markResumeRowApplied(id, at = Date.now()) {
+  if (!id) return null;
+  const c = await cloud();
+  return c ? cloudDb.patchResume(c.db, c.token, id, { status: 'applied', applied_at: new Date(at).toISOString() }) : null;
 }
 
 // ---------- collections: profiles, applications ----------

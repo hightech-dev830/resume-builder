@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Auto Bid v2",
+  "name": "Bid Assistant v2",
   "version": "2.0.0",
   "description": "Half-automatic job applications: ATS-tailored resumes through ChatGPT or DeepSeek, one-click form filling, several profiles, every application saved.",
   "permissions": [
@@ -24,7 +24,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "Auto Bid v2",
+    "default_title": "Bid Assistant v2",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",

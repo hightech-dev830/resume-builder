@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Lets Auto Bid v2 use Claude Code (your Claude login) for form answers.
+// Lets Bid Assistant v2 use Claude Code (your Claude login) for form answers.
 //   node extension-v2/bridge/claude-code-bridge.js        (keep the window open while you fill)
 // Listens on 127.0.0.1:8765 only and answers only the Chrome extension (Origin chrome-extension://…),
 // so web pages cannot use it. Each request runs `claude -p` with no tools and the prompt on stdin.
@@ -69,7 +69,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(status, { 'content-type': 'application/json', ...(origin.startsWith('chrome-extension://') ? { 'access-control-allow-origin': origin, 'access-control-allow-headers': 'content-type' } : {}) });
     res.end(JSON.stringify(body));
   };
-  if (!origin.startsWith('chrome-extension://')) return send(403, { error: 'Only the Auto Bid extension may use this bridge.' });
+  if (!origin.startsWith('chrome-extension://')) return send(403, { error: 'Only the Bid Assistant extension may use this bridge.' });
   if (req.method === 'OPTIONS') return send(204, {});
   if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true, claude: !!CLAUDE });
   if (req.method !== 'POST' || req.url !== '/ask') return send(404, { error: 'Not found' });
@@ -101,5 +101,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Auto Bid Claude Code bridge on http://127.0.0.1:${PORT}  (claude: ${CLAUDE || 'NOT FOUND'})`);
+  console.log(`Bid Assistant Claude Code bridge on http://127.0.0.1:${PORT}  (claude: ${CLAUDE || 'NOT FOUND'})`);
 });

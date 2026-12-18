@@ -5,13 +5,28 @@ import { fillTab, tabSucceeded, readJob } from './lib/fill.js';
 import * as store from './lib/store.js';
 import * as jobs from './lib/jobs.js';
 import { keepAlive } from './lib/util.js';
+import { nextRun } from './lib/schedule.js';
+
+// the automatic job fetch: one alarm at the next scheduled time (Settings → Jobs → Auto fetch),
+// set again after every run and whenever the settings are saved
+async function scheduleJobs() {
+  const s = await store.getSettings();
+  const cache = await jobs.getCache();
+  await chrome.alarms.clear('jobs');
+  const when = nextRun(s.jobs, cache.fetchedAt);
+  if (when) chrome.alarms.create('jobs', { when });
+  await chrome.storage.local.set({ jobsNextRun: when || 0 });
+  return when;
+}
 
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
-  const s = await store.getSettings();
-  chrome.alarms.create('jobs', { periodInMinutes: Math.max(60, (s.jobs.refreshHours || 6) * 60) });
+  await scheduleJobs();
 });
-chrome.runtime.onStartup.addListener(() => chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {}));
+chrome.runtime.onStartup.addListener(async () => {
+  await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  await scheduleJobs();
+});
 
 const broadcast = (msg) => chrome.runtime.sendMessage(msg).catch(() => {});
 
@@ -27,6 +42,7 @@ async function markApplied(appId, tabId) {
   if (!app || app.status === 'applied') return null;
   const tab = tabId ? await chrome.tabs.get(tabId).catch(() => null) : null;
   const saved = await store.put('applications', { ...app, status: 'applied', appliedAt: Date.now(), applyUrl: app.applyUrl || tab?.url || '' });
+  await store.markResumeRowApplied(app.resumeRowId, saved.appliedAt).catch((e) => console.warn('Supabase status not updated:', e));
   chrome.notifications.create(`applied-${appId}`, { type: 'basic', iconUrl: 'icons/icon128.png', title: 'Application submitted', message: `${app.title} at ${app.company} saved as applied.` });
   broadcast({ type: 'app:changed', id: appId });
   return saved;
@@ -67,7 +83,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
       await markApplied(appId, tabId);
       delete w[tabId];
       await chrome.storage.session.set({ watch: w });
-      chrome.tabs.sendMessage(tabId, { type: 'fab:toast', text: 'Application submitted\nSaved as applied in Auto Bid.' }).catch(() => {});
+      chrome.tabs.sendMessage(tabId, { type: 'fab:toast', text: 'Application submitted\nSaved as applied in Bid Assistant.' }).catch(() => {});
     }
   }, 2500);
 });
@@ -80,11 +96,19 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 });
 
 chrome.alarms.onAlarm.addListener(async (a) => {
-  if (a.name !== 'jobs' || !(await store.getSession())) return;
-  const s = await store.getSettings();
-  const cache = await jobs.getCache();
-  if (Date.now() - cache.fetchedAt < (s.jobs.refreshHours || 6) * 3600000 - 60000) return;
-  await keepAlive(jobs.refresh(s)).then(() => broadcast({ type: 'jobs:changed' })).catch((e) => console.warn('Job refresh failed:', e));
+  if (a.name !== 'jobs') return;
+  try {
+    if (await store.getSession()) {
+      const s = await store.getSettings();
+      broadcast({ type: 'jobs:progress', text: 'Auto fetch: fetching new jobs…' });
+      await keepAlive(jobs.refresh(s, (text) => broadcast({ type: 'jobs:progress', text })));
+      broadcast({ type: 'jobs:changed' });
+    }
+  } catch (e) {
+    console.warn('Job refresh failed:', e);
+  } finally {
+    await scheduleJobs();
+  }
 });
 
 const handlers = {
@@ -107,6 +131,7 @@ const handlers = {
     return readJob(tabId);
   },
   'app:applied': (msg) => markApplied(msg.id, msg.tabId),
+  'jobs:schedule': () => scheduleJobs(),
   'jobs:refresh': async () => {
     const s = await store.getSettings();
     const cache = await keepAlive(jobs.refresh(s, (text) => broadcast({ type: 'jobs:progress', text })));

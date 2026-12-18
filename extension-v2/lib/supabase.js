@@ -2,11 +2,16 @@
 //  - Auth: e-mail + password sign-in and token refresh (/auth/v1)
 //  - Data: tables bid_profiles and bid_applications (/rest/v1), see supabase/migrations/004_extension_v2.sql
 // Requests use the project's publishable key plus the signed-in user's token, so row level security
-// limits every user to their own rows. The login name "jkrjkr" is the Auth user "jkrjkr@autobid.app"
+// limits every user to their own rows. The login name "Admin" (or "jkrjkr") is the Auth user "jkrjkr@autobid.app"
 // (anything with an @ is used as is).
 
 export const configured = (sb) => !!(sb && sb.enabled && sb.url && sb.key);
-export const loginEmail = (username) => (String(username).includes('@') ? String(username).trim() : `${String(username).trim()}@autobid.app`);
+// "Admin" signs in to the existing Auth user jkrjkr@autobid.app (its data stays the same)
+const ALIASES = { admin: 'jkrjkr' };
+export const loginEmail = (username) => {
+  const u = String(username).trim();
+  return u.includes('@') ? u : `${ALIASES[u.toLowerCase()] || u}@autobid.app`;
+};
 const base = (sb) => String(sb.url).replace(/\/+$/, '');
 const TABLES = { profiles: 'bid_profiles', applications: 'bid_applications' };
 
@@ -118,6 +123,12 @@ export async function deleteDoc(sb, token, uid, col, id) {
 // One row in public.resumes per application, method 'Extension2' (supabase/migrations/005_resume_method.sql
 // lets a signed-in user write only those rows). `id` = the row made by an earlier download, updated in
 // place; returns the row id.
+// changes only the given fields of an existing row (never creates one)
+export async function patchResume(sb, token, id, fields) {
+  const body = { ...fields, updated_at: new Date().toISOString() };
+  return call(sb, `/rest/v1/resumes?id=eq.${encodeURIComponent(id)}`, { method: 'PATCH', token, body });
+}
+
 export async function saveResume(sb, token, row, id = null) {
   const body = { ...row, method: 'Extension2', updated_at: new Date().toISOString() };
   const rep = { Prefer: 'return=representation' };

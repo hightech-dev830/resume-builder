@@ -6,6 +6,8 @@ import { listTemplates } from './lib/templates.js';
 import { renderResumeHtml, renderCoverLetterHtml } from './lib/render.js';
 import { buildPrompt, customPrompt, fixPrompt, parseJson, mergeTailored, toText, fromText, isFullResumeJson, resumeFromJson, patchResumeJson, coverPrompt, cleanLetter, TAILOR_SCHEMA } from './lib/resume.js';
 import { atsScore, profileTechSet, quickMatch } from './lib/ats.js';
+import { relevance, ROLES } from './lib/roles.js';
+import { AUTO_MODES, parseTimes, formatTimes } from './lib/schedule.js';
 import { validate, issuesForModel } from './lib/validate.js';
 import { askChat, CHAT_SITES } from './lib/chat.js';
 import { FILL_ENGINES } from './lib/fill.js';
@@ -22,7 +24,8 @@ const TEMPLATES = listTemplates();
 const STATUSES = { draft: 'Draft', resume_ready: 'Resume ready', filling: 'Filling', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', skipped: 'Skipped' };
 const STATUS_CHIP = { applied: 'green', interview: 'blue', offer: 'green', rejected: 'red', skipped: '', filling: 'amber', resume_ready: 'acc', draft: '' };
 const ENGINES = { deepseek: 'DeepSeek chat', chatgpt: 'ChatGPT chat', openai: 'OpenAI API' };
-const DEFAULT_FILTERS = { source: '', type: '', mode: 'Remote', age: '', currency: '', sort: 'latest', platforms: [], seniority: '', category: '', skills: [], hideApplied: true, hideAppliedCo: true, hideViewed: false, hideFlagged: true };
+// work mode (Remote), currency (any), sort (latest) and seniority (any) are fixed, with no control for them
+const DEFAULT_FILTERS = { source: '', type: '', mode: 'Remote', age: '', currency: '', sort: 'latest', platforms: [], seniority: '', categories: [], countries: [], skills: [], relMin: '', relMax: '', from: '', to: '', hideApplied: true, hideAppliedCo: true, hideViewed: false, hideFlagged: true };
 
 const I = {
   users: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>',
@@ -155,6 +158,9 @@ async function recordFiles(app, names) {
 
 // ---------- render ----------
 
+// the user name in the top bar and on the home page (the old local login "jkrjkr" is now Admin)
+const shownUser = () => (!S.session?.user || /^jkrjkr$/i.test(S.session.user) ? 'Admin' : S.session.user);
+
 function render() {
   if (!S.session) return renderLogin();
   const body = { home: viewHome, jobs: viewJobs, apply: viewApply, apps: viewApps, profiles: viewProfiles, profile: viewProfileEdit, settings: viewSettings }[S.view] || viewHome;
@@ -163,8 +169,8 @@ function render() {
 }
 
 function topBar() {
-  const name = S.session.user || 'me';
-  return `<div class="top"><div class="brand" data-act="nav" data-v="home">${LOGO_SM}<span>Auto Bid</span></div><div class="sp"></div>
+  const name = shownUser();
+  return `<div class="top"><div class="brand" data-act="nav" data-v="home">${LOGO_SM}<span>Bid Assistant</span></div><div class="sp"></div>
     <div class="user"><button data-act="menu"><span class="avatar">${esc(name[0]?.toUpperCase() || 'U')}</span><span>${esc(name)}</span>${I.down}</button>
     ${S.menu ? `<div class="menu"><div class="hint">${S.session.mode === 'supabase' ? 'Synced with Supabase' : 'Local mode (this PC only)'}</div>
       <button data-act="nav" data-v="home">Dashboard</button><button data-act="nav" data-v="profiles">Profiles</button><button data-act="nav" data-v="settings">Settings</button>
@@ -181,7 +187,7 @@ function profileSelect() {
 function renderLogin() {
   const sb = S.settings?.supabase || {};
   $app.innerHTML = `<div class="login"><form class="login-card" id="loginForm">
-    ${LOGO}<h1>Auto Bid</h1><div class="sub">Sign in to your account</div>
+    ${LOGO}<h1>Bid Assistant</h1><div class="sub">Sign in to your account</div>
     <label>Username</label><input id="lu" autocomplete="username" placeholder="username">
     <label>Password</label><div class="pw"><input id="lp" type="password" autocomplete="current-password" placeholder="••••••••"><button type="button" data-act="pwToggle" title="Show">${I.eye}</button></div>
     <button class="btn" type="submit">Sign in</button><div class="err" id="lerr"></div>
@@ -189,7 +195,7 @@ function renderLogin() {
       <label class="check" style="margin-top:10px;font-weight:600"><input type="checkbox" id="sbon"${sb.enabled ? ' checked' : ''}>Sync profiles and applications with Supabase</label>
       <label>Supabase project URL</label><input id="sbu" value="${esc(sb.url)}" placeholder="https://xxxx.supabase.co">
       <label>Publishable key</label><input id="sbk" value="${esc(sb.key)}" placeholder="sb_publishable_…">
-      <div style="margin-top:6px">Off: everything stays on this PC. On: sign in with a Supabase Auth user (username <b>jkrjkr</b> = user <b>jkrjkr@autobid.app</b>).</div></details>
+      <div style="margin-top:6px">Off: everything stays on this PC. On: sign in with a Supabase Auth user (username <b>Admin</b> = user <b>jkrjkr@autobid.app</b>, with that user's Supabase password).</div></details>
   </form></div>`;
   document.getElementById('lu').focus();
   document.getElementById('loginForm').addEventListener('submit', async (e) => {
@@ -219,7 +225,7 @@ function viewHome() {
   const today = apps.filter((a) => sameDay(a.createdAt)).length;
   const applied = apps.filter((a) => a.status === 'applied' && sameDay(a.appliedAt)).length;
   const recent = apps.slice(0, 8);
-  return `<div class="welcome"><span>Welcome back,</span><b>${esc(S.session.user)}</b><span class="sp grow"></span><button class="icon-btn" data-act="sync" title="Reload">${I.refresh}</button></div>
+  return `<div class="welcome"><span>Welcome back,</span><b>${esc(shownUser())}</b><span class="sp grow"></span><button class="icon-btn" data-act="sync" title="Reload">${I.refresh}</button></div>
   ${!S.profiles.length ? `<div class="card" style="border-color:rgba(124,108,255,.5)"><b>Start with a profile.</b><div class="muted" style="margin:4px 0 8px">A profile holds one candidate's contact details, form answers and work history.</div><button class="btn sm" data-act="newProfile">Create profile</button></div>` : ''}
   <div class="sec-title">Today</div>
   <div class="stats">
@@ -246,6 +252,23 @@ function appRow(a) {
 
 // ---------- jobs ----------
 
+// the posted-date filter as a time window [from, to): Today / Yesterday are calendar days on this PC,
+// the "Past …" choices count back from now, Custom dates takes the From / To days (either may be empty)
+function postedWindow(f) {
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const today = day(new Date());
+  const parse = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? new Date(`${v}T00:00:00`).getTime() : NaN);
+  if (f.age === 'today') return [today, Infinity];
+  if (f.age === 'yesterday') return [today - 86400000, today];
+  if (f.age === 'range') {
+    let lo = parse(f.from);
+    let hi = parse(f.to);
+    if (lo > hi) [lo, hi] = [hi, lo];
+    return [Number.isNaN(lo) ? -Infinity : lo, Number.isNaN(hi) ? Infinity : hi + 86400000];
+  }
+  return f.age ? [Date.now() - Number(f.age) * 3600000, Infinity] : [-Infinity, Infinity];
+}
+
 function jobFilters() {
   const J = S.jobs;
   const f = J.f;
@@ -255,17 +278,17 @@ function jobFilters() {
   const appliedUrls = new Set(mine.flatMap((a) => [a.url, a.jobId].filter(Boolean)));
   const appliedCos = new Set(mine.map((a) => String(a.company).toLowerCase()));
   const q = J.q.trim().toLowerCase();
-  const ageMs = f.age ? Number(f.age) * 3600000 : 0;
+  const [postLo, postHi] = postedWindow(f);
   const ptech = profileTechSet(profile()?.resume);
   let items = (J.cache?.items || []).filter((j) => {
     if (f.source && j.source !== f.source) return false;
     if (f.type && j.type !== f.type) return false;
     if (f.mode && j.workMode !== f.mode) return false;
-    if (ageMs && Date.now() - j.postedAt > ageMs) return false;
+    if (j.postedAt < postLo || j.postedAt >= postHi) return false;
     if (f.currency && j.currency !== f.currency) return false;
-    if (f.platforms.length && !f.platforms.includes(j.platform)) return false;
-    if (f.seniority && j.seniority !== f.seniority) return false;
-    if (f.category && j.category !== f.category) return false;
+    if (f.platforms.length && !f.platforms.includes(j.platform || NO_PLATFORM)) return false;
+    if (f.categories.length && !f.categories.includes(j.category || 'Other')) return false;
+    if (f.countries.length && !jobsLib.countriesOf(j.location).some((c) => f.countries.includes(c))) return false;
     if (f.skills.length && !f.skills.every((s) => (j.tech || []).includes(s))) return false;
     if (f.hideApplied && (appliedUrls.has(j.url) || appliedUrls.has(j.id))) return false;
     if (f.hideAppliedCo && appliedCos.has(String(j.company).toLowerCase())) return false;
@@ -277,13 +300,41 @@ function jobFilters() {
     }
     return true;
   });
-  items = items.map((j) => ({ ...j, match: quickMatch(ptech, j.tech) }));
-  if (f.sort === 'match') items.sort((a, b) => b.match - a.match);
-  else if (f.sort === 'salary') items.sort((a, b) => (b.salaryMax || b.salaryMin || 0) - (a.salaryMax || a.salaryMin || 0));
-  return items;
+  items = items.map((j) => ({ ...j, match: quickMatch(ptech, j.tech), rel: relevance(j.title) }));
+  // relevance range (the role's %, as in the Python bots): between min and max, either may be "any";
+  // swapped if given the wrong way round. Titles the rules cannot place ("unsorted") only show with no range.
+  const relMin = f.relMin ?? '';
+  const relMax = f.relMax ?? '';
+  if (relMin !== '' || relMax !== '') {
+    let lo = relMin === '' ? 0 : Number(relMin);
+    let hi = relMax === '' ? 100 : Number(relMax);
+    if (lo > hi) [lo, hi] = [hi, lo];
+    items = items.filter((j) => j.rel.pct >= lo && j.rel.pct <= hi);
+  }
+  return items.sort((a, b) => b.postedAt - a.postedAt); // latest first
 }
 
-const activeFilterCount = (f) => Object.entries(f).filter(([k, v]) => k !== 'sort' && (Array.isArray(v) ? v.length : v) && !(k === 'hideApplied' || k === 'hideAppliedCo' || k === 'hideFlagged')).length;
+// relevance range as one slider with two handles (min and max, 0-100 % in steps of 5); 0-100 = any
+// the marks on the slider: every relevance level and the roles that have it
+const REL_MARKS = [...new Set(ROLES.map((r) => r[3]))].sort((a, b) => a - b)
+  .map((p) => ({ p, roles: ROLES.filter((r) => r[3] === p).map((r) => r[2]) }));
+const relText = (lo, hi) => (lo <= 0 && hi >= 100 ? 'any' : `${lo}% – ${hi}%`);
+function relSlider(f) {
+  const lo = f.relMin === '' || f.relMin == null ? 0 : Number(f.relMin);
+  const hi = f.relMax === '' || f.relMax == null ? 100 : Number(f.relMax);
+  return `<div class="range2" style="--lo:${lo}%;--hi:${hi}%" title="Relevance of the role, as in the Python bots: 100 Software, 90 AI / ML, 80 DevOps / Data, 70 Security / Architecture, 65 Hardware, 60 Consulting / Program, 55 Product, 50 QA / Solutions / Eng management, 0 not tech">
+    <div class="lbl"><span>Relevance</span><b>${relText(lo, hi)}</b></div>
+    <div class="track"><div class="fill"></div>${REL_MARKS.map((m) => `<i class="dot${m.p >= lo && m.p <= hi ? ' on' : ''}" style="left:${m.p}%"></i>`).join('')}
+      <input type="range" min="0" max="100" step="5" value="${lo}" data-rel="min" aria-label="Lowest relevance"${lo === hi && lo >= 50 ? ' style="z-index:2"' : ''}>
+      <input type="range" min="0" max="100" step="5" value="${hi}" data-rel="max" aria-label="Highest relevance"></div>
+    <div class="marks">${REL_MARKS.map((m) => `<span data-act="relMark" data-p="${m.p}" style="left:${m.p}%" title="${m.p}%: ${esc(m.roles.join(', '))}">${m.p}</span>`).join('')}</div></div>`;
+}
+
+// "Job platforms" entry for jobs whose link goes to a job site (Himalayas, Remotive …), not a company's ATS
+const NO_PLATFORM = 'Job site link (no ATS)';
+
+const FIXED_FILTERS = ['sort', 'mode', 'currency', 'seniority', 'from', 'to']; // set, but not choices on the page
+const activeFilterCount = (f) => Object.entries(f).filter(([k, v]) => !FIXED_FILTERS.includes(k) && (Array.isArray(v) ? v.length : v) && !(k === 'hideApplied' || k === 'hideAppliedCo' || k === 'hideFlagged')).length;
 
 function viewJobs() {
   const J = S.jobs;
@@ -297,13 +348,23 @@ function viewJobs() {
   for (const a of S.apps) for (const k of [a.url, a.jobId]) if (k) bids.set(k, (bids.get(k) || 0) + 1);
   const n = activeFilterCount(J.f);
   const all = J.cache.items;
-  const uniq = (k) => [...new Set(all.map((j) => j[k]).filter(Boolean))].sort();
   const techCounts = new Map();
   for (const j of all) for (const t of j.tech || []) techCounts.set(t, (techCounts.get(t) || 0) + 1);
   const topTech = [...techCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([t]) => t).sort();
   const f = J.f;
-  const ms = (key, label, values) => `<details class="ms"><summary>${f[key].length ? `${esc(label)}: ${f[key].length}` : esc(label)}</summary><div class="opts">${
-    values.map((v) => `<label><input type="checkbox" data-ms="${key}" value="${esc(v)}"${f[key].includes(v) ? ' checked' : ''}>${esc(v)}</label>`).join('') || '<div class="dim">None yet</div>'}</div></details>`;
+  // how many cached jobs have each value (shown next to it; a value with none is greyed out)
+  const countBy = (keysOf) => {
+    const m = new Map();
+    for (const j of all) for (const k of keysOf(j)) m.set(k, (m.get(k) || 0) + 1);
+    return m;
+  };
+  const countryCount = countBy((j) => jobsLib.countriesOf(j.location));
+  const countryList = [...countryCount.keys()].sort((a, b) => countryCount.get(b) - countryCount.get(a) || a.localeCompare(b));
+  const ms = (key, label, values, counts = null) => `<details class="ms"><summary>${f[key].length ? `${esc(label)}: ${f[key].length}` : esc(label)}</summary><div class="opts">${
+    values.map((v) => {
+      const n = counts ? counts.get(v) || 0 : null;
+      return `<label${n === 0 ? ' class="none"' : ''}><input type="checkbox" data-ms="${key}" value="${esc(v)}"${f[key].includes(v) ? ' checked' : ''}>${esc(v)}${n != null ? `<span class="n">${n}</span>` : ''}</label>`;
+    }).join('') || '<div class="dim">None yet</div>'}</div></details>`;
   return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>Jobs <span class="dim">(${items.length.toLocaleString()})</span></h2>${profileSelect()}</div>
   <div class="search"><div class="box"><input data-bind="jobs.q" data-live placeholder="Search jobs" value="${esc(J.q)}">
     <select data-change="jobField">${opt('all', 'All fields', J.field)}${opt('title', 'Title', J.field)}${opt('company', 'Company', J.field)}${opt('description', 'Description', J.field)}</select></div>
@@ -314,13 +375,13 @@ function viewJobs() {
   ${J.showFilters ? `<div class="filters"><div class="grid2">
     <select data-f="source">${opt('', 'All sources', f.source)}${Object.entries(jobsLib.SOURCES).filter(([k]) => k !== 'manual').map(([k, v]) => opt(k, v, f.source)).join('')}</select>
     <select data-f="type">${opt('', 'All types', f.type)}${['Full-time', 'Part-time', 'Contract', 'Internship', 'Freelance'].map((v) => opt(v, v, f.type)).join('')}</select>
-    <select data-f="mode">${opt('', 'Any work mode', f.mode)}${['Remote', 'Hybrid', 'Onsite'].map((v) => opt(v, v, f.mode)).join('')}</select>
-    <select data-f="age">${opt('', 'Any time', f.age)}${[['24', 'Past 24 hours'], ['72', 'Past 3 days'], ['168', 'Past week'], ['336', 'Past 2 weeks']].map(([v, l]) => opt(v, l, f.age)).join('')}</select>
-    <select data-f="currency">${opt('', 'Any currency', f.currency)}${['USD', 'EUR', 'GBP', 'CAD'].map((v) => opt(v, v, f.currency)).join('')}</select>
-    <select data-f="sort">${opt('latest', 'Sort by latest', f.sort)}${opt('match', 'Sort by match', f.sort)}${opt('salary', 'Sort by salary', f.sort)}</select>
-    <select data-f="category">${opt('', 'All categories', f.category)}${[...jobsLib.CATEGORIES.map((c) => c[0]), 'Other'].map((v) => opt(v, v, f.category)).join('')}</select>
-    <select data-f="seniority">${opt('', 'Any seniority', f.seniority)}${['Intern', 'Junior', 'Mid', 'Senior', 'Staff', 'Lead', 'Principal'].map((v) => opt(v, v, f.seniority)).join('')}</select>
-    ${ms('platforms', 'Job platforms', jobsLib.PLATFORMS.map((p) => p[0]).filter((p) => uniq('platform').includes(p)))}
+    <select data-f="age" title="Posted date">${opt('', 'Any time', f.age)}${[['today', 'Posted today'], ['yesterday', 'Yesterday'], ['24', 'Past 24 hours'], ['72', 'Past 3 days'], ['168', 'Past week'], ['336', 'Past 2 weeks'], ['720', 'Past month'], ['range', 'Custom dates…']].map(([v, l]) => opt(v, l, f.age)).join('')}</select>
+    ${f.age === 'range' ? `<label class="f" style="margin:0">Posted from<input class="in" type="date" data-f="from" value="${esc(f.from || '')}" max="${esc(f.to || '')}"></label>
+    <label class="f" style="margin:0">to<input class="in" type="date" data-f="to" value="${esc(f.to || '')}" min="${esc(f.from || '')}"></label>` : ''}
+    ${ms('categories', 'Categories', [...jobsLib.CATEGORIES.map((c) => c[0]), 'Other'], countBy((j) => [j.category || 'Other']))}
+    ${ms('countries', 'Countries', countryList, countryCount)}
+    ${relSlider(f)}
+    ${ms('platforms', 'Job platforms', [...jobsLib.PLATFORMS.map((p) => p[0]), NO_PLATFORM], countBy((j) => [j.platform || NO_PLATFORM]))}
     ${ms('skills', 'Skills', topTech)}
   </div><div class="checks">
     <label class="check"><input type="checkbox" data-fc="hideApplied"${f.hideApplied ? ' checked' : ''}>Hide applied</label>
@@ -340,7 +401,7 @@ function jobCard(j, bidCount) {
     <div class="title" data-act="openJob" data-id="${esc(j.id)}">${esc(j.title)}</div>
     <div class="co">${esc(j.company)}${j.location ? ` - ${esc(j.location)}` : ''}</div>
     <div class="chips"><span class="chip">${esc(jobsLib.SOURCES[j.source] || j.source)}</span>${j.seniority ? `<span class="chip ${sen}">${esc(j.seniority)}</span>` : ''}<span class="chip blue">${esc(j.workMode)}</span>
-      ${j.platform ? `<span class="chip">${esc(j.platform)}</span>` : ''}<span class="chip acc">Match ${j.match}%</span>${marks.flagged[j.id] ? '<span class="chip red">Flagged</span>' : ''}</div></div>
+      ${j.platform ? `<span class="chip">${esc(j.platform)}</span>` : ''}<span class="chip${j.rel.pct >= 80 ? ' green' : j.rel.pct >= 50 ? ' amber' : j.rel.pct === 0 ? ' red' : ''}" title="Relevance of the role">${esc(j.rel.label)}</span><span class="chip acc">Match ${j.match}%</span>${marks.flagged[j.id] ? '<span class="chip red">Flagged</span>' : ''}</div></div>
     <div class="acts"><button class="btn sm" data-act="applyJob" data-id="${esc(j.id)}">Apply</button>
       <button class="icon-btn" style="width:26px;height:26px" data-act="flagJob" data-id="${esc(j.id)}" title="${marks.flagged[j.id] ? 'Unflag' : 'Flag (hide)'}">${I.flag}</button></div></div>
     <div class="meta"><span>${salaryText(j) || 'Salary not posted'} · ${bidCount} bid${bidCount === 1 ? '' : 's'}</span><span>${new Date(j.postedAt).toLocaleDateString()}</span></div></div>`;
@@ -349,7 +410,10 @@ function jobCard(j, bidCount) {
 async function loadJobs() {
   [S.jobs.cache, S.jobs.marks] = await Promise.all([jobsLib.getCache(), jobsLib.getMarks()]);
   const { jobFilters: saved } = await chrome.storage.local.get('jobFilters');
-  if (saved) S.jobs.f = { ...DEFAULT_FILTERS, ...saved };
+  if (saved) {
+    const { matchMin, matchMax, category, mode, currency, sort, seniority, ...rest } = saved; // controls removed / replaced
+    S.jobs.f = { ...DEFAULT_FILTERS, ...rest, categories: rest.categories || (category ? [category] : []) };
+  }
 }
 const saveFilters = () => chrome.storage.local.set({ jobFilters: S.jobs.f });
 
@@ -410,7 +474,7 @@ function stepResume(a) {
   const p = profile();
   const custom = W.mode === 'custom';
   return `<div class="card"><h3>${custom ? 'Resume content (custom prompt)' : 'Resume content'}<span class="sp"></span><span class="seg">${Object.entries(ENGINES).map(([k, v]) => `<button data-act="engine" data-e="${k}" class="${W.engine === k ? 'on' : ''}">${esc(v.replace(' chat', '').replace(' API', ' API'))}</button>`).join('')}</span></h3>
-    ${busy ? `<div class="row"><button class="btn grow" data-act="stopGen"><span class="spin"></span> Generating… (stop)</button>${W.engine !== 'openai' ? '<button class="btn ghost" data-act="grabAnswer" title="The chat has finished but Auto Bid is still waiting: take the answer from the chat tab now">Use answer now</button>' : ''}</div>` : `<button class="btn block" data-act="generate"${p ? '' : ' disabled'}>${I.spark} ${custom ? 'Generate with custom prompt' : 'Generate with AI'}</button>`}
+    ${busy ? `<div class="row"><button class="btn grow" data-act="stopGen"><span class="spin"></span> Generating… (stop)</button>${W.engine !== 'openai' ? '<button class="btn ghost" data-act="grabAnswer" title="The chat has finished but Bid Assistant is still waiting: take the answer from the chat tab now">Use answer now</button>' : ''}</div>` : `<button class="btn block" data-act="generate"${p ? '' : ' disabled'}>${I.spark} ${custom ? 'Generate with custom prompt' : 'Generate with AI'}</button>`}
     ${custom && !S.settings.ai.customResumePrompt?.trim() ? '<div class="status err">No custom resume prompt yet: add one in Settings (AI card).</div>' : ''}
     <div class="status ${W.statusKind}">${esc(W.status)}</div>
     <textarea class="in mono" id="resumeText" rows="16" placeholder="The tailored resume appears here. You can edit it before downloading: keep the ### job lines and the == SECTION == headings.">${esc(W.text)}</textarea>
@@ -493,7 +557,7 @@ function stepFill(a) {
   const W = S.wiz;
   return `<div class="card"><h3>Autofill<span class="sp"></span><span class="chip ${STATUS_CHIP[a.status] || ''}">${esc(STATUSES[a.status] || a.status)}</span></h3>
     <div class="muted" style="margin-bottom:8px">Open the application form, then press Auto fill here or the round ${I.spark} button on the right edge of the page. It fills only the EMPTY fields (anything already filled stays as it is): the usual questions from your profile, and the job's own questions by the AI chosen here, from the resume made in step 2. You check it and press Next / Submit; press it again on each new step.</div>
-    <div class="row">${W.fillBusy ? `<button class="btn grow red" data-act="stopFill" title="Stop the fill (fields already typed stay)"><span class="spin"></span> Filling… Stop</button>${['deepseek', 'chatgpt', 'claude'].includes(S.settings.ai.fillEngine) ? '<button class="btn ghost" data-act="grabFill" title="The chat has finished but Auto Bid is still waiting: take the answer from the chat tab now">Use answer now</button>' : ''}` : `<button class="btn grow" data-act="fillNow">${I.spark} Auto fill</button>`}
+    <div class="row">${W.fillBusy ? `<button class="btn grow red" data-act="stopFill" title="Stop the fill (fields already typed stay)"><span class="spin"></span> Filling… Stop</button>${['deepseek', 'chatgpt', 'claude'].includes(S.settings.ai.fillEngine) ? '<button class="btn ghost" data-act="grabFill" title="The chat has finished but Bid Assistant is still waiting: take the answer from the chat tab now">Use answer now</button>' : ''}` : `<button class="btn grow" data-act="fillNow">${I.spark} Auto fill</button>`}
       <select class="in" style="width:auto" data-change="fillEngine" title="AI that answers the job's own questions">${Object.entries(FILL_ENGINES).map(([k, v]) => opt(k, v, S.settings.ai.fillEngine)).join('')}</select></div>
     ${W.log.length ? `<div class="log" style="margin-top:8px">${W.log.map((l) => `<div class="${l.level || ''}">${esc(l.text)}</div>`).join('')}</div>` : ''}
     <div class="row" style="margin-top:10px"><button class="btn green grow" data-act="markApplied"${a.status === 'applied' ? ' disabled' : ''}>${a.status === 'applied' ? '✓ Applied' : 'Mark as applied'}</button>
@@ -506,7 +570,7 @@ function stepFill(a) {
     <textarea class="in" id="coverText" rows="10" placeholder="Cover letter text">${esc(a.coverLetter || '')}</textarea>
     <div class="grid3" style="margin-top:8px"><button class="btn sm ghost" data-act="dlCover" data-k="pdf">${I.dl} PDF</button><button class="btn sm ghost" data-act="dlCover" data-k="docx">${I.dl} Word</button><button class="btn sm" data-act="dlCover" data-k="both">${I.dl} Both</button></div></div>
   ${(a.answers || []).length ? `<div class="card"><h3>Answers given (${a.answers.length})</h3>${a.answers.slice(-12).reverse().map((x) => `<div style="margin-bottom:6px"><div class="dim">${esc(x.question)}</div><div>${esc(x.answer)}</div></div>`).join('')}</div>` : ''}
-  <div class="footer-act"><button class="btn ghost" style="flex:0 0 auto" data-act="step" data-n="2">Back</button><button class="btn" data-act="nav" data-v="apps">Done</button></div>`;
+  <div class="footer-act"><button class="btn ghost" style="flex:0 0 auto" data-act="step" data-n="2">Back</button><button class="btn" data-act="finishApp" title="Save this job as applied and go to the main page">Done</button></div>`;
 }
 
 // collects the step-1 inputs into S.wiz.app
@@ -524,6 +588,15 @@ async function saveApp(patch = {}) {
   S.active = await store.setActive({ appId: S.wiz.app.id, profileId: a.profileId });
   await refreshApps();
   return S.wiz.app;
+}
+
+// the job is applied: saved here, and its resume row in Supabase too (when its resume was downloaded)
+async function setApplied() {
+  const first = S.wiz.app.status !== 'applied';
+  const at = first ? Date.now() : S.wiz.app.appliedAt || Date.now();
+  await saveApp({ status: 'applied', appliedAt: at });
+  const err = await store.markResumeRowApplied(S.wiz.app.resumeRowId, at).then(() => '', (e) => e.message);
+  toast(err ? `Saved as applied (Supabase not updated: ${err})` : first ? 'Saved as applied.' : 'Already applied.', err ? 'err' : 'ok');
 }
 
 async function refreshApps() {
@@ -887,6 +960,26 @@ function collectProfile() {
 
 // ---------- settings ----------
 
+// "Next auto fetch: Tue 12:00" for Settings → Jobs (Chrome must be running then; a missed time runs when it starts)
+function autoFetchNote(j) {
+  const mode = j.autoMode || 'interval';
+  if (mode === 'off') return 'Jobs are fetched only when you press ↻ on the Jobs page.';
+  if (mode === 'times' && !parseTimes(j.autoTimes).length) return 'Add at least one time, e.g. 08:00, 12:00, 18:00.';
+  const next = S.jobsNextRun ? new Date(S.jobsNextRun).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : 'after you save';
+  return `${mode === 'times' ? `At ${formatTimes(parseTimes(j.autoTimes))}` : `Every ${Math.max(1, Number(j.refreshHours) || 6)} h`}${j.autoWeekdays ? ', Mon–Fri' : ''}. Next auto fetch: <b>${esc(next)}</b>. Chrome has to be open then; a time missed while it was closed runs when Chrome starts.`;
+}
+
+// what the chosen auto-answering AI needs before Auto fill can use it
+function fillEngineNote(ai) {
+  const e0 = ai.fillEngine || 'openai';
+  const e = ai.fillUseApi ? ({ chatgpt: 'openai', deepseek: 'deepseekKey', claude: 'claudeKey' }[e0] || e0) : e0;
+  if (e === 'deepseekKey') return ai.deepseekKey ? `Uses your DeepSeek API key (${esc(ai.deepseekModel || 'deepseek-chat')}); no chat tab opens.` : 'Add your DeepSeek API key above.';
+  if (e === 'openai') return ai.openaiKey ? `Uses your OpenAI key (${esc(ai.openaiModel || 'gpt-5-mini')}).` : 'Needs the OpenAI API key in the AI box above.';
+  if (e === 'claudeKey') return ai.claudeKey ? `Uses your Claude API key (${esc(ai.claudeModel || 'claude-opus-5-5')}).` : 'Needs the Claude API key in the AI box above.';
+  if (e === 'claudeCode') return 'Uses Claude Code on this computer: keep <span class="mono">node extension-v2/bridge/claude-code-bridge.js</span> running.';
+  return `Uses your signed-in ${esc(FILL_ENGINES[e] || e)} chat in a browser tab (no API cost).`;
+}
+
 function viewSettings() {
   const s = S.settings;
   const inp = (path, label, type = 'text', ph = '') => `<label class="f">${label}</label><input class="in" data-s="${path}" type="${type}" value="${esc(path.split('.').reduce((o, k) => o?.[k], s) ?? '')}" placeholder="${esc(ph)}">`;
@@ -898,7 +991,6 @@ function viewSettings() {
     <div class="dim" style="margin-top:4px">DeepSeek / ChatGPT chat use your signed-in account in a browser tab (no API cost). OpenAI API needs the key below.</div>
     ${inp('ai.openaiKey', 'OpenAI API key (form answers, cover letters, API resumes)', 'password', 'sk-…')}
     <div class="grid2"><div>${inp('ai.openaiModel', 'Model for form answers', 'text', 'gpt-5-mini')}</div><div>${inp('ai.resumeModel', 'Model for API resumes', 'text', 'gpt-5')}</div></div>
-    ${sel('ai.fillEngine', 'Form answers (step 3 Auto fill)', Object.entries(FILL_ENGINES))}
     ${inp('ai.claudeKey', 'Claude API key (Claude key)', 'password', 'sk-ant-…')}
     <div class="grid2"><div>${sel('ai.claudeModel', 'Claude API model', CLAUDE_MODELS.map((m) => [m, m]))}</div><div>${inp('ai.claudeCodeModel', 'Claude Code model (blank = default)', 'text', 'sonnet')}</div></div>
     ${inp('ai.claudeCodeUrl', 'Claude Code bridge address', 'text', 'http://127.0.0.1:8765')}
@@ -909,16 +1001,28 @@ function viewSettings() {
     <label class="f">Custom resume prompt (Resume_2C)</label>
     <textarea class="in mono" data-s="ai.customResumePrompt" rows="10" placeholder="Your own instructions for the resume writer. Used by Resume_2C instead of the built-in prompt.">${esc(s.ai.customResumePrompt || '')}</textarea>
     <div class="dim" style="margin-top:4px">Optional placeholders: {{profile}} {{job}} {{jd}} {{company}} {{title}} {{location}} {{output}}. Any of profile, job and output you leave out is added at the end, so the AI gets your work history and the job, and replies in the JSON the extension reads.</div></div>
-  <div class="card"><h3>Autofill</h3>${chk('fill.showButton', 'Show the autofill button on the right edge of pages')}${chk('fill.uploadCover', 'Upload the cover letter where a form asks for one (after you generate it)')}
+  <div class="card"><h3>Autofill</h3>
+    ${sel('ai.fillEngine', 'AI for auto-fill answers (the job\'s own questions)', Object.entries(FILL_ENGINES))}
+    ${chk('ai.fillUseApi', 'Use API key (OpenAI / ChatGPT / DeepSeek / Claude): answer through the API, without opening the AI site')}
+    ${s.ai.fillUseApi && s.ai.fillEngine === 'deepseek' ? inp('ai.deepseekKey', 'DeepSeek API key (platform.deepseek.com)', 'password', 'sk-…') : ''}
+    <div class="dim" style="margin:2px 0 8px">${fillEngineNote(s.ai)}</div>
+    ${chk('fill.showButton', 'Show the autofill button on the right edge of pages')}${chk('fill.uploadCover', 'Upload the cover letter where a form asks for one (after you generate it)')}
     ${sel('fill.fileType', 'Resume file to upload', [['pdf', 'PDF'], ['docx', 'Word (.docx)']])}
     ${inp('downloads.folder', 'Folder inside Downloads for resumes and cover letters')}</div>
   <div class="card"><h3>Jobs</h3>${inp('jobs.query', 'Search words (Adzuna, JSearch)')}
-    <div class="grid2"><div>${inp('jobs.maxAgeDays', 'Keep jobs posted within (days)', 'number')}</div><div>${inp('jobs.refreshHours', 'Refresh every (hours)', 'number')}</div></div>
+    ${inp('jobs.maxAgeDays', 'Keep jobs posted within (days)', 'number')}
+    <div class="sec-title">Auto fetch</div>
+    ${sel('jobs.autoMode', 'Fetch new jobs automatically', AUTO_MODES)}
+    ${(s.jobs.autoMode || 'interval') === 'interval' ? inp('jobs.refreshHours', 'Every (hours)', 'number')
+      : s.jobs.autoMode === 'times' ? inp('jobs.autoTimes', 'At these times (this computer\'s clock, comma separated)', 'text', '08:00, 12:00, 18:00') : ''}
+    ${(s.jobs.autoMode || 'interval') !== 'off' ? chk('jobs.autoWeekdays', 'Weekdays only (Mon–Fri)') : ''}
+    <div class="dim" style="margin-top:4px">${autoFetchNote(s.jobs)}</div>
+
     ${chk('jobs.techOnly', 'Only engineering / tech titles')}
     <div class="sec-title">Sources</div><div class="grid2">${Object.keys(s.jobs.sources).map((k) => chk(`jobs.sources.${k}`, k === 'boards' ? 'Company boards (below)' : jobsLib.SOURCES[k] || k)).join('')}</div>
     <div class="grid3"><div>${inp('jobs.adzunaId', 'Adzuna app id')}</div><div>${inp('jobs.adzunaKey', 'Adzuna key', 'password')}</div><div>${inp('jobs.adzunaCountry', 'Country', 'text', 'us')}</div></div>
     ${inp('jobs.jsearchKey', 'JSearch (RapidAPI) key', 'password')}
-    <label class="f">Company job boards: <code>greenhouse:slug</code>, <code>lever:slug</code>, <code>ashby:slug</code> (one per line; the slug is the name in the company's jobs URL)</label>
+    <label class="f">Your company job boards, one per line as <code>platform:slug</code> (the slug is the name in the company's jobs URL). Platforms: greenhouse, lever, ashby, smartrecruiters, workable, recruitee, bamboohr, breezy, personio, rippling. The built-in list (about 5,800 companies, more found on each fetch) is fetched as well when "Built-in company list" is on.</label>
     <textarea class="in mono" data-s="jobs.boards" rows="8">${esc(s.jobs.boards)}</textarea></div>
   <div class="card"><h3>Supabase sync</h3><div class="dim">Turn it on or off on the sign-in screen (log out first). Now: ${S.session?.mode === 'supabase' ? `synced with ${esc(hostOf(s.supabase.url))}` : 'local mode, this PC only'}.</div></div>
   <div class="footer-act"><button class="btn" data-act="saveSettings">Save settings</button></div>`;
@@ -966,6 +1070,7 @@ const actions = {
     if (S.view === 'apply' && S.wiz.step === 1 && S.wiz.app) readJobForm();
     go(el.dataset.v);
     if (el.dataset.v === 'jobs' && !S.jobs.cache) loadJobs().then(render);
+    if (el.dataset.v === 'settings') chrome.storage.local.get('jobsNextRun').then(({ jobsNextRun }) => { S.jobsNextRun = jobsNextRun || 0; render(); });
   },
   menu: () => {
     S.menu = !S.menu;
@@ -1191,10 +1296,26 @@ const actions = {
     render();
   },
   grabFill: () => send({ type: 'fill:grab' }).catch(() => {}),
-  markApplied: async () => {
-    await saveApp({ status: 'applied', appliedAt: Date.now() });
-    toast('Saved as applied.', 'ok');
+  // a mark under the relevance slider: the nearer handle jumps to it
+  relMark: (el) => {
+    const p = Number(el.dataset.p);
+    const f = S.jobs.f;
+    const lo = f.relMin === '' || f.relMin == null ? 0 : Number(f.relMin);
+    const hi = f.relMax === '' || f.relMax == null ? 100 : Number(f.relMax);
+    if (Math.abs(p - lo) <= Math.abs(p - hi) && p <= hi) f.relMin = p > 0 ? String(p) : '';
+    else f.relMax = p < 100 ? String(p) : '';
+    S.jobs.page = 1;
+    saveFilters();
     render();
+  },
+  markApplied: async () => {
+    await setApplied();
+    render();
+  },
+  // Done: the job is saved as applied, then back to the main page
+  finishApp: async () => {
+    if (S.wiz.app?.id) await setApplied();
+    go('home');
   },
   genCover: () => genCover(),
   dlCover: async (el) => {
@@ -1299,7 +1420,7 @@ const actions = {
 
   saveSettings: async () => {
     S.settings = await store.saveSettings(collectSettings());
-    chrome.alarms.create('jobs', { periodInMinutes: Math.max(60, (S.settings.jobs.refreshHours || 6) * 60) });
+    S.jobsNextRun = await send({ type: 'jobs:schedule' }).catch(() => 0);
     toast('Settings saved.', 'ok');
     render();
   }
@@ -1326,8 +1447,10 @@ const changes = {
   },
   fillEngine: async (el) => {
     S.settings = await store.saveSettings({ ai: { fillEngine: el.value } });
-    const need = { openai: !S.settings.ai.openaiKey && 'an OpenAI key', claudeKey: !S.settings.ai.claudeKey && 'a Claude API key' }[el.value];
-    if (need) toast(`Add ${need} in Settings → AI.`, 'err', 6000);
+    const ai = S.settings.ai;
+    const e = ai.fillUseApi ? ({ chatgpt: 'openai', deepseek: 'deepseekKey', claude: 'claudeKey' }[el.value] || el.value) : el.value;
+    const need = { openai: !ai.openaiKey && 'an OpenAI key (Settings → AI)', deepseekKey: !ai.deepseekKey && 'a DeepSeek API key (Settings → Autofill)', claudeKey: !ai.claudeKey && 'a Claude API key (Settings → AI)' }[e];
+    if (need) toast(`Add ${need}.`, 'err', 6000);
     if (el.value === 'claudeCode') toast('Claude Code needs the bridge running: node extension-v2/bridge/claude-code-bridge.js', '', 7000);
   },
   coverEngine: async (el) => {
@@ -1367,9 +1490,39 @@ $app.addEventListener('click', (e) => {
   if (fn) Promise.resolve(fn(el, e)).catch((err) => toast(err.message, 'err', 7000));
 });
 
+// the relevance slider: the two handles never cross; the label and the coloured part follow the drag
+$app.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!el.dataset.rel) return;
+  const box = el.closest('.range2');
+  const [a, b] = box.querySelectorAll('input[data-rel]');
+  if (Number(a.value) > Number(b.value)) (el === a ? a : b).value = el === a ? b.value : a.value;
+  box.style.setProperty('--lo', `${a.value}%`);
+  box.style.setProperty('--hi', `${b.value}%`);
+  // handles on the same spot: the one that can still move goes on top
+  a.style.zIndex = a.value === b.value && Number(a.value) >= 50 ? '2' : '';
+  box.querySelector('.lbl b').textContent = relText(Number(a.value), Number(b.value));
+});
+
 $app.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.dataset.rel) {
+    const [a, b] = el.closest('.range2').querySelectorAll('input[data-rel]');
+    S.jobs.f.relMin = Number(a.value) > 0 ? a.value : '';
+    S.jobs.f.relMax = Number(b.value) < 100 ? b.value : '';
+    S.jobs.page = 1;
+    saveFilters();
+    return render();
+  }
   if (el.dataset.change && changes[el.dataset.change]) return Promise.resolve(changes[el.dataset.change](el)).catch((err) => toast(err.message, 'err'));
+  // Auto fetch mode: saved at once, so the fields for that mode show up
+  if (['jobs.autoMode', 'jobs.autoWeekdays', 'ai.fillEngine', 'ai.fillUseApi'].includes(el.dataset.s)) {
+    return store.saveSettings(collectSettings()).then(async (saved) => {
+      S.settings = saved;
+      S.jobsNextRun = await send({ type: 'jobs:schedule' }).catch(() => 0);
+      render();
+    });
+  }
   if (el.dataset.f) {
     S.jobs.f[el.dataset.f] = el.value;
     S.jobs.page = 1;

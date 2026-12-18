@@ -89,11 +89,12 @@ class ProfilesTab:
             self.list.heading(c, text=label)
             self.list.column(c, width=w, anchor="w", stretch=c != "applied")
         self.list.tag_configure("active", foreground="#1a7f37", font=("Segoe UI Semibold", 9))
-        self.list.pack(fill="both", expand=True)
         self.list.bind("<<TreeviewSelect>>", lambda e: self._on_pick())
         self.list.bind("<Double-1>", lambda e: self.use_selected())
+        # the buttons are packed first, at the bottom, so they always stay visible; the list takes
+        # whatever height is left (a short window used to push them out of sight)
         btns = ttk.Frame(left)
-        btns.pack(fill="x", pady=(6, 0))
+        btns.pack(side="bottom", fill="x", pady=(6, 0))
         ttk.Button(btns, text="▶ Use this profile", style="Accent.TButton",
                    command=self.use_selected).pack(fill="x")
         row = ttk.Frame(btns)
@@ -104,6 +105,8 @@ class ProfilesTab:
         row.pack(fill="x", pady=(4, 0))
         ttk.Button(row, text="Import JSON…", command=self.import_file).pack(side="left", expand=True, fill="x", padx=1)
         ttk.Button(row, text="Export…", command=self.export_file).pack(side="left", expand=True, fill="x", padx=1)
+        self.list.configure(height=4)     # a minimum; it grows to fill the space
+        self.list.pack(fill="both", expand=True)
         split.add(left, weight=1)
 
         # ---- right: the editor

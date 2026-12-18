@@ -10,10 +10,10 @@
 //   adzuna     api.adzuna.com             large US/UK index, free app id + key from developer.adzuna.com
 //   jsearch    jsearch (RapidAPI)         Google for Jobs (LinkedIn, Indeed, Glassdoor, company sites); RapidAPI key
 //   boards     greenhouse / lever / ashby public job boards of the companies you list: direct ATS links, no key
-import { htmlToText, hostOf, sleep } from './util.js';
+import { htmlToText, hostOf } from './util.js';
 import { findTech } from './ats.js';
 
-export const SOURCES = { manual: 'Manual', remotive: 'Remotive', himalayas: 'Himalayas', jobicy: 'Jobicy', remoteok: 'Remote OK', arbeitnow: 'Arbeitnow', adzuna: 'Adzuna', jsearch: 'JSearch', greenhouse: 'Greenhouse board', lever: 'Lever board', ashby: 'Ashby board' };
+export const SOURCES = { manual: 'Manual', remotive: 'Remotive', himalayas: 'Himalayas', jobicy: 'Jobicy', remoteok: 'Remote OK', arbeitnow: 'Arbeitnow', adzuna: 'Adzuna', jsearch: 'JSearch', greenhouse: 'Greenhouse board', lever: 'Lever board', ashby: 'Ashby board', smartrecruiters: 'SmartRecruiters board', workable: 'Workable board', recruitee: 'Recruitee board', bamboohr: 'BambooHR board', breezy: 'Breezy board', personio: 'Personio board', rippling: 'Rippling board', companies: 'Built-in company list', boards: 'Your company boards' };
 
 export const CATEGORIES = [
   ['AI / ML', /\b(machine learning|ml|ai|llm|genai|deep learning|nlp|computer vision|data scien|applied scien|research (engineer|scientist)|mlops)\b/i],
@@ -102,11 +102,45 @@ ${description}`).filter((t) => !t.generic).map((t) => t.name)
   };
 }
 
-async function getJson(url, init = {}) {
-  const res = await fetch(url, init);
+// every request gives up after 25 s, so one slow site never holds up the whole refresh
+// "too many requests" (429): wait (as the site asks, else 3 s, 6 s, 12 s) and try again, up to 3 times
+async function getJson(url, init = {}, tries = 3) {
+  let res;
+  try {
+    res = await fetch(url, { ...init, signal: AbortSignal.timeout(25000) });
+  } catch (err) {
+    throw new Error(err.name === 'TimeoutError' ? `${hostOf(url)} did not answer in 25 s` : `${hostOf(url)}: ${err.message}`);
+  }
+  if (res.status === 429 && tries > 0) {
+    const wait = Math.min(30, Number(res.headers.get('retry-after')) || 3 * 2 ** (3 - tries));
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    return getJson(url, init, tries - 1);
+  }
   if (!res.ok) throw new Error(`${hostOf(url)} answered ${res.status}`);
   return res.json();
 }
+
+// runs fn over the items, `limit` at a time; returns the results in order
+async function pool(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+// cheap checks done before a posting is processed (description text, technologies): too old or,
+// with "tech jobs only", not a tech title
+const worthIt = (s, title, posted) => {
+  if (s.techOnly && !TECH_TITLE.test(String(title || ''))) return false;
+  const t = posted ? new Date(typeof posted === 'number' && posted < 1e12 ? posted * 1000 : posted).getTime() : NaN;
+  return Number.isNaN(t) || t >= Date.now() - (s.maxAgeDays || 14) * 86400000;
+};
 
 // ---------- sources ----------
 
@@ -119,19 +153,17 @@ const fetchers = {
     }));
   },
 
-  async himalayas() {
+  async himalayas(s) {
+    const pages = await pool([0, 20, 40, 60, 80, 100, 120, 140, 160, 180], 4, (offset) =>
+      getJson(`https://himalayas.app/jobs/api?limit=20&offset=${offset}`).then((d) => d.jobs || [], () => []));
     const out = [];
-    for (let offset = 0; offset < 200; offset += 20) {
-      const d = await getJson(`https://himalayas.app/jobs/api?limit=20&offset=${offset}`);
-      const jobs = d.jobs || [];
-      out.push(...jobs.map((j) => make('himalayas', {
+    for (const jobs of pages) {
+      out.push(...jobs.filter((j) => worthIt(s, j.title, j.pubDate)).map((j) => make('himalayas', {
         id: j.guid || j.applicationLink, title: j.title, company: j.companyName, url: j.applicationLink || j.guid, description: j.description || j.excerpt,
         tags: [...(j.categories || []), ...(j.parentCategories || [])], type: j.employmentType, location: (j.locationRestrictions || []).join(', ') || 'Remote',
         remote: true, postedAt: j.pubDate ? j.pubDate * 1000 : null, level: (j.seniority || []).join(' '),
         salaryMin: j.minSalary || null, salaryMax: j.maxSalary || null, currency: j.currency || j.salaryCurrency || ''
       })));
-      if (jobs.length < 20) break;
-      await sleep(300);
     }
     return out;
   },
@@ -187,53 +219,258 @@ const fetchers = {
     const q = new URLSearchParams({ query: `${s.query || 'software engineer'} remote in USA`, page: '1', num_pages: '5', date_posted: s.maxAgeDays <= 3 ? '3days' : 'week' });
     const d = await getJson(`https://jsearch.p.rapidapi.com/search?${q}`, { headers: { 'X-RapidAPI-Key': s.jsearchKey, 'X-RapidAPI-Host': 'jsearch.p.rapidapi.com' } });
     return (d.data || []).map((j) => make('jsearch', {
-      id: j.job_id, title: j.job_title, company: j.employer_name, url: j.job_apply_link, description: j.job_description, type: j.job_employment_type,
+      id: j.job_id, title: j.job_title, company: j.employer_name,
+      url: [j.job_apply_link, ...(j.apply_options || []).map((o) => o.apply_link)].find((u) => u && !BLOCKED_SITES.test(u)) || j.job_apply_link, description: j.job_description, type: j.job_employment_type,
       location: [j.job_city, j.job_state, j.job_country].filter(Boolean).join(', '), remote: !!j.job_is_remote,
       postedAt: j.job_posted_at_timestamp ? j.job_posted_at_timestamp * 1000 : j.job_posted_at_datetime_utc,
       tags: [j.job_publisher].filter(Boolean), salaryMin: j.job_min_salary || null, salaryMax: j.job_max_salary || null, currency: j.job_salary_currency || ''
     }));
   },
 
-  async boards(s) {
-    const list = String(s.boards || '').split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
-    const out = [];
-    const errors = [];
-    for (const entry of list) {
-      const [kind, slugRaw] = entry.includes(':') ? entry.split(':') : ['greenhouse', entry];
-      const slug = slugRaw.trim();
-      try {
-        if (kind === 'greenhouse') {
-          const d = await getJson(`https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true`);
-          out.push(...(d.jobs || []).map((j) => make('greenhouse', {
-            id: j.id, title: j.title, company: j.company_name || titleCase(slug), url: j.absolute_url, description: j.content,
-            location: j.location?.name, postedAt: j.first_published || j.updated_at, tags: (j.departments || []).map((x) => x.name)
-          })));
-        } else if (kind === 'lever') {
-          const d = await getJson(`https://api.lever.co/v0/postings/${slug}?mode=json`);
-          out.push(...(Array.isArray(d) ? d : []).map((j) => make('lever', {
-            id: j.id, title: j.text, company: titleCase(slug), url: j.hostedUrl, applyUrl: j.applyUrl,
-            description: [j.descriptionPlain || j.description, ...(j.lists || []).map((l) => `${l.text}\n${l.content}`), j.additionalPlain || ''].join('\n'),
-            location: j.categories?.location, type: j.categories?.commitment, remote: j.workplaceType === 'remote' || undefined,
-            remoteText: j.workplaceType, postedAt: j.createdAt, tags: [j.categories?.team].filter(Boolean),
-            salaryMin: j.salaryRange?.min || null, salaryMax: j.salaryRange?.max || null, currency: j.salaryRange?.currency || ''
-          })));
-        } else if (kind === 'ashby') {
-          const d = await getJson(`https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`);
-          out.push(...(d.jobs || []).map((j) => make('ashby', {
-            id: j.id, title: j.title, company: titleCase(slug), url: j.jobUrl, applyUrl: j.applyUrl, description: j.descriptionHtml || j.descriptionPlain,
-            location: j.location, type: j.employmentType, remote: j.isRemote || undefined, remoteText: j.workplaceType, postedAt: j.publishedAt,
-            tags: [j.department, j.team].filter(Boolean), ...ashbyPay(j.compensation)
-          })));
+  // your own company boards (Settings → Jobs: one "platform:slug" per line)
+  async boards(s, note) {
+    const list = parseBoards(s.boards);
+    return fetchBoards(list, s, note);
+  },
+
+  // the built-in company list (data/companies.json: the Python bots' Greenhouse / Ashby lists and the
+  // job boards linked in Hacker News "Who is hiring?") plus the boards found in earlier fetches
+  async companies(s, note) {
+    const known = new Set(parseBoards(s.boards).map(([k, slug]) => `${k}:${slug}`));
+    const list = [];
+    const addAll = (kind, slugs) => {
+      for (const slug of slugs || []) {
+        const key = `${kind}:${slug}`;
+        if (!known.has(key) && BOARD_KINDS[kind]) {
+          known.add(key);
+          list.push([kind, slug]);
         }
-      } catch (err) {
-        errors.push(`${entry}: ${err.message}`);
       }
-      await sleep(150);
-    }
-    out.errors = errors;
-    return out;
+    };
+    const builtIn = await builtInCompanies();
+    for (const kind of Object.keys(BOARD_KINDS)) addAll(kind, builtIn[kind]);
+    const found = await discoveredBoards();
+    for (const kind of Object.keys(BOARD_KINDS)) addAll(kind, found[kind]);
+    return fetchBoards(list, s, note);
   }
 };
+
+// ---------- company job boards (public job lists of each application system) ----------
+
+// "greenhouse:stripe", "lever:spotify", "stripe" (= greenhouse) -> [kind, slug]
+function parseBoards(text) {
+  return String(text || '').split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).map((entry) => {
+    const [kind, slug] = entry.includes(':') ? entry.split(':') : ['greenhouse', entry];
+    return [kind.trim().toLowerCase(), slug.trim()];
+  }).filter(([kind, slug]) => slug && BOARD_KINDS[kind]);
+}
+
+// a job worth keeping before its description is fetched: recent, a tech title (with "tech jobs only"),
+// remote (the Jobs page shows remote jobs), and not on LinkedIn / Indeed / iCIMS
+const keepBoardJob = (s, o) => worthIt(s, o.title, o.postedAt) && workMode(`${o.location || ''} ${o.remoteText || ''} ${o.title || ''}`, o.remote) === 'Remote'
+  && !BLOCKED_SITES.test(String(o.url || '')) && !BLOCKED_SITES.test(String(o.applyUrl || ''));
+
+// each platform: list(slug) -> raw postings in make()'s shape; detail(slug, o) -> the full description (optional)
+const BOARD_KINDS = {
+  greenhouse: {
+    // the list without descriptions (fast), then each kept job's own page
+    async list(slug) {
+      const d = await getJson(`https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`);
+      return (d.jobs || []).map((j) => ({ id: j.id, title: j.title, company: j.company_name || titleCase(slug), url: j.absolute_url,
+        location: j.location?.name, postedAt: j.first_published || j.updated_at, tags: (j.departments || []).map((x) => x.name) }));
+    },
+    async detail(slug, o) {
+      const d = await getJson(`https://boards-api.greenhouse.io/v1/boards/${slug}/jobs/${o.id}`);
+      return { description: d.content || '' };
+    }
+  },
+  lever: {
+    async list(slug) {
+      const d = await getJson(`https://api.lever.co/v0/postings/${slug}?mode=json`);
+      return (Array.isArray(d) ? d : []).map((j) => ({ id: j.id, title: j.text, company: titleCase(slug), url: j.hostedUrl, applyUrl: j.applyUrl,
+        description: [j.descriptionPlain || j.description, ...(j.lists || []).map((l) => `${l.text}\n${l.content}`), j.additionalPlain || ''].join('\n'),
+        location: j.categories?.location, type: j.categories?.commitment, remote: j.workplaceType === 'remote' || undefined,
+        remoteText: j.workplaceType, postedAt: j.createdAt, tags: [j.categories?.team].filter(Boolean),
+        salaryMin: j.salaryRange?.min || null, salaryMax: j.salaryRange?.max || null, currency: j.salaryRange?.currency || '' }));
+    }
+  },
+  ashby: {
+    async list(slug) {
+      const d = await getJson(`https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`);
+      return (d.jobs || []).map((j) => ({ id: j.id, title: j.title, company: titleCase(slug), url: j.jobUrl, applyUrl: j.applyUrl,
+        description: j.descriptionHtml || j.descriptionPlain, location: j.location, type: j.employmentType, remote: j.isRemote || undefined,
+        remoteText: j.workplaceType, postedAt: j.publishedAt, tags: [j.department, j.team].filter(Boolean), ...ashbyPay(j.compensation) }));
+    }
+  },
+  smartrecruiters: {
+    async list(slug) {
+      const out = [];
+      for (let offset = 0; offset < 1000; offset += 100) {
+        const d = await getJson(`https://api.smartrecruiters.com/v1/companies/${slug}/postings?limit=100&offset=${offset}`);
+        out.push(...(d.content || []).map((j) => ({ id: j.id, title: j.name, company: j.company?.name || titleCase(slug),
+          url: `https://jobs.smartrecruiters.com/${slug}/${j.id}`, location: j.location?.fullLocation || [j.location?.city, j.location?.country].filter(Boolean).join(', '),
+          remote: j.location?.remote || undefined, remoteText: j.location?.hybrid ? 'hybrid' : '', type: j.typeOfEmployment?.label, postedAt: j.releasedDate,
+          level: j.experienceLevel?.label || '', tags: [j.department?.label, j.function?.label].filter(Boolean) })));
+        if ((d.content || []).length < 100 || offset + 100 >= (d.totalFound || 0)) break;
+      }
+      return out;
+    },
+    async detail(slug, o) {
+      const d = await getJson(`https://api.smartrecruiters.com/v1/companies/${slug}/postings/${o.id}`);
+      const sec = d.jobAd?.sections || {};
+      return { description: [sec.jobDescription?.text, sec.qualifications?.text, sec.additionalInformation?.text].filter(Boolean).join('\n'), url: d.postingUrl || o.url, applyUrl: d.applyUrl || '' };
+    }
+  },
+  workable: {
+    async list(slug) {
+      const d = await getJson(`https://apply.workable.com/api/v1/widget/accounts/${slug}?details=true`);
+      return (d.jobs || []).map((j) => ({ id: j.shortcode, title: j.title, company: d.name || titleCase(slug), url: j.url || j.shortlink, applyUrl: j.application_url,
+        description: j.description, location: [j.city, j.state, j.country].filter(Boolean).join(', '), remote: j.telecommuting || undefined,
+        type: j.employment_type, postedAt: j.published_on || j.created_at, tags: [j.department, j.function].filter(Boolean) }));
+    }
+  },
+  recruitee: {
+    async list(slug) {
+      const d = await getJson(`https://${slug}.recruitee.com/api/offers/`);
+      return (d.offers || []).map((j) => ({ id: j.id, title: j.title, company: j.company_name || titleCase(slug), url: j.careers_url, applyUrl: j.careers_apply_url,
+        description: `${j.description || ''}\n${j.requirements || ''}`, location: j.location || [j.city, j.country].filter(Boolean).join(', '),
+        remote: j.remote || undefined, remoteText: j.hybrid ? 'hybrid' : '', postedAt: j.published_at || j.created_at, tags: [j.department].filter(Boolean),
+        salaryMin: j.salary?.min ? Number(j.salary.min) : null, salaryMax: j.salary?.max ? Number(j.salary.max) : null, currency: j.salary?.currency || '' }));
+    }
+  },
+  bamboohr: {
+    async list(slug) {
+      const d = await getJson(`https://${slug}.bamboohr.com/careers/list`);
+      return (d.result || []).map((j) => ({ id: j.id, title: j.jobOpeningName, company: titleCase(slug), url: `https://${slug}.bamboohr.com/careers/${j.id}`,
+        location: [j.location?.city, j.location?.state, j.atsLocation?.country].filter(Boolean).join(', '), remote: j.isRemote === true || undefined,
+        type: j.employmentStatusLabel, tags: [j.departmentLabel].filter(Boolean) }));
+    },
+    async detail(slug, o) {
+      const d = await getJson(`https://${slug}.bamboohr.com/careers/${o.id}/detail`);
+      const j = d.result?.jobOpening || {};
+      return { description: j.description || '', postedAt: j.datePosted || null };
+    }
+  },
+  breezy: {
+    async list(slug) {
+      const d = await getJson(`https://${slug}.breezy.hr/json`);
+      return (Array.isArray(d) ? d : []).map((j) => ({ id: j.id || j.friendly_id, title: j.name, company: j.company?.name || titleCase(slug), url: j.url,
+        location: j.location?.name || '', remote: j.location?.is_remote || undefined, type: j.type?.name, postedAt: j.published_date, tags: [j.department].filter(Boolean) }));
+    }
+  },
+  personio: {
+    // an XML feed; read with regular expressions (no XML parser in the background worker)
+    async list(slug) {
+      const res = await fetch(`https://${slug}.jobs.personio.de/xml`, { signal: AbortSignal.timeout(25000) });
+      if (!res.ok) throw new Error(`personio answered ${res.status}`);
+      const xml = await res.text();
+      const tag = (s, t) => (new RegExp(`<${t}>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</${t}>`).exec(s) || [])[1] || '';
+      return [...xml.matchAll(/<position>([\s\S]*?)<\/position>/g)].map(([, p]) => {
+        const id = tag(p, 'id');
+        return { id, title: tag(p, 'name'), company: tag(p, 'subcompany') || titleCase(slug), url: `https://${slug}.jobs.personio.de/job/${id}`,
+          location: tag(p, 'office'), type: tag(p, 'schedule'), postedAt: tag(p, 'createdAt'), description: [...p.matchAll(/<value>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/value>/g)].map((m) => m[1]).join('\n') };
+      });
+    }
+  },
+  rippling: {
+    async list(slug) {
+      const d = await getJson(`https://api.rippling.com/platform/api/ats/v1/board/${slug}/jobs`);
+      return (Array.isArray(d) ? d : []).map((j) => ({ id: j.uuid, title: j.name, company: titleCase(slug), url: j.url,
+        location: j.workLocation?.label || '', tags: [j.department?.label].filter(Boolean) }));
+    }
+  }
+};
+
+// reads many boards, 10 at a time; `note(text)` tells the progress
+async function fetchBoards(list, s, note = () => {}) {
+  const out = [];
+  const errors = [];
+  let done = 0;
+  await pool(list, 10, async ([kind, slug]) => {
+    const k = BOARD_KINDS[kind];
+    try {
+      const kept = (await k.list(slug)).filter((o) => keepBoardJob(s, o));
+      if (k.detail) {
+        await pool(kept, 4, async (o) => {
+          try {
+            Object.assign(o, Object.fromEntries(Object.entries(await k.detail(slug, o)).filter(([, v]) => v)));
+          } catch { /* keep the posting without its description */ }
+        });
+      }
+      out.push(...kept.filter((o) => worthIt(s, o.title, o.postedAt)).map((o) => make(kind, o)));
+    } catch (err) {
+      // a company that left the platform / renamed its board is normal in a long list: only count those
+      if (!/answered 404/.test(err.message)) errors.push(`${kind}:${slug}: ${err.message}`);
+    }
+    done++;
+    if (done % 25 === 0 || done === list.length) note(`${done.toLocaleString()}/${list.length.toLocaleString()} boards`);
+  });
+  out.errors = errors.slice(0, 50);
+  if (errors.length > 50) out.errors.push(`… and ${errors.length - 50} more`);
+  return out;
+}
+
+let builtInCache = null;
+async function builtInCompanies() {
+  if (builtInCache) return builtInCache;
+  try {
+    builtInCache = await (await fetch(chrome.runtime.getURL('data/companies.json'))).json();
+  } catch {
+    builtInCache = {};
+  }
+  return builtInCache;
+}
+
+// job-board links -> [platform, company slug] (the same patterns as tools/gen_companies.mjs)
+const BOARD_LINKS = [
+  ['greenhouse', /(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io\/(?:embed\/job_board\?for=)?([a-z0-9_-]+)/gi],
+  ['lever', /jobs\.(?:eu\.)?lever\.co\/([a-z0-9_.-]+)/gi],
+  ['ashby', /jobs\.ashbyhq\.com\/([a-z0-9_.-]+)/gi],
+  ['smartrecruiters', /(?:jobs|careers)\.smartrecruiters\.com\/([a-z0-9_-]+)/gi],
+  ['workable', /apply\.workable\.com\/([a-z0-9_-]+)/gi],
+  ['recruitee', /([a-z0-9-]+)\.recruitee\.com/gi],
+  ['bamboohr', /([a-z0-9-]+)\.bamboohr\.com/gi],
+  ['breezy', /([a-z0-9-]+)\.breezy\.hr/gi],
+  ['personio', /([a-z0-9-]+)\.jobs\.personio\.(?:de|com)/gi],
+  ['rippling', /ats\.rippling\.com\/([a-z0-9_-]+)/gi]
+];
+const NOT_SLUG = new Set(['embed', 'j', 'api', 'www', 'jobs', 'careers', 'app', 'static', 'assets', 'cdn', 'help', 'support']);
+
+/** company boards linked in a text: { platform: [slug, …] } */
+export function boardsIn(text) {
+  const out = {};
+  for (const [kind, re] of BOARD_LINKS) {
+    for (const m of String(text || '').matchAll(re)) {
+      const slug = m[1].toLowerCase().replace(/[.,)]+$/, '');
+      if (slug && !NOT_SLUG.has(slug) && slug.length < 60) (out[kind] ||= new Set()).add(slug);
+    }
+  }
+  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, [...v]]));
+}
+
+async function discoveredBoards() {
+  const { discoveredBoards: d } = await chrome.storage.local.get('discoveredBoards').catch(() => ({}));
+  return d || {};
+}
+
+// new company boards, remembered for the next fetches: the links in the fetched jobs, and the newest
+// Hacker News "Who is hiring?" thread
+async function discoverBoards(jobs) {
+  const found = await discoveredBoards();
+  const add = (map) => {
+    for (const [kind, slugs] of Object.entries(map)) found[kind] = [...new Set([...(found[kind] || []), ...slugs])].slice(-3000);
+  };
+  for (const j of jobs) add(boardsIn(`${j.url} ${j.applyUrl} ${j.description}`));
+  try {
+    const hits = (await getJson('https://hn.algolia.com/api/v1/search_by_date?tags=story,author_whoishiring&hitsPerPage=5')).hits || [];
+    const story = hits.find((h) => /who is hiring/i.test(h.title));
+    if (story) {
+      const item = await getJson(`https://hn.algolia.com/api/v1/items/${story.objectID}`);
+      add(boardsIn((item.children || []).map((c) => c.text || '').join('\n').replace(/&#x2F;/g, '/').replace(/&amp;/g, '&')));
+    }
+  } catch { /* Hacker News is only a bonus */ }
+  await chrome.storage.local.set({ discoveredBoards: found }).catch(() => {});
+}
 
 const titleCase = (s) => String(s).replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 function ashbyPay(c) {
@@ -241,43 +478,83 @@ function ashbyPay(c) {
   return comp ? { salaryMin: comp.minValue || null, salaryMax: comp.maxValue || null, currency: comp.currencyCode || '' } : {};
 }
 
-const dedupeKey = (j) => `${j.company} ${j.title}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// Job sites whose postings are never listed: LinkedIn, Indeed and iCIMS (by the posting's or the apply link)
+export const BLOCKED_SITES = /(^|[/.])(linkedin\.com|indeed\.com|icims\.com)([/:?#]|$)/i;
+export const isBlocked = (j) => BLOCKED_SITES.test(String(j.applyUrl || '')) || BLOCKED_SITES.test(String(j.url || ''))
+  || /^(LinkedIn|Indeed|iCIMS)$/.test(j.platform || '');
+
+// the same job posted twice: same company + title (ignoring "Inc", "(Remote)", "(f/m/d)", punctuation), or the
+// same apply link
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const companyKey = (c) => norm(c).replace(/\b(inc|incorporated|llc|ltd|limited|corp|corporation|co|company|gmbh|plc|sa|ag|bv|pte|pvt|the)\b/g, ' ').replace(/\s+/g, ' ').trim();
+const titleKey = (t) => norm(String(t || '').replace(/\([^)]*\)|\[[^\]]*\]/g, ' '));
+const MAX_JOBS = 15000; // kept in the local job list
+
+const dedupeKey = (j) => `${companyKey(j.company)} | ${titleKey(j.title)}`;
+const linkKey = (j) => {
+  try {
+    const u = new URL(j.applyUrl || j.url);
+    const path = u.pathname.replace(/\/(apply|application)\/?$/i, '').replace(/\/+$/, '');
+    // only a link to one job (an id in it, or a deep path), never a general careers page
+    if (!/\d/.test(path) && path.split('/').filter(Boolean).length < 3) return '';
+    return (u.hostname.replace(/^www\./, '') + path).toLowerCase();
+  } catch {
+    return '';
+  }
+};
+
+// keeps the first job of each group of duplicates (list it best-first)
+export function uniqueJobs(list) {
+  const keys = new Set();
+  return list.filter((j) => {
+    const ks = [dedupeKey(j), linkKey(j)].filter((k) => k && k !== ' | ');
+    if (ks.some((k) => keys.has(k))) return false;
+    ks.forEach((k) => keys.add(k));
+    return true;
+  });
+}
 
 // Fetches every enabled source; returns { jobs, report } where report lists counts and errors per source.
 export async function fetchAll(settings, onProgress = () => {}) {
   const s = settings.jobs;
   const report = [];
   const all = [];
-  for (const [name, on] of Object.entries(s.sources)) {
-    if (!on || !fetchers[name]) continue;
-    onProgress(`Fetching ${SOURCES[name] || name}…`);
+  // every source at the same time; the progress line says which are still running
+  const names = Object.entries(s.sources).filter(([name, on]) => on && fetchers[name]).map(([name]) => name);
+  const running = new Set(names);
+  const notes = {};
+  const label = (n) => `${n === 'boards' ? 'your boards' : n === 'companies' ? 'company list' : SOURCES[n] || n}${notes[n] ? ` (${notes[n]})` : ''}`;
+  const tell = () => onProgress(running.size ? `Fetching ${names.length - running.size}/${names.length} done · waiting for ${[...running].map(label).join(', ')}…` : 'Sorting the jobs…');
+  tell();
+  await Promise.all(names.map(async (name) => {
     try {
-      const jobs = await fetchers[name](s);
+      const jobs = await fetchers[name](s, (text) => {
+        notes[name] = text;
+        tell();
+      });
       all.push(...jobs);
       report.push({ source: name, count: jobs.length, errors: jobs.errors || [] });
     } catch (err) {
       report.push({ source: name, count: 0, errors: [err.message] });
     }
-  }
+    running.delete(name);
+    tell();
+  }));
   const cutoff = Date.now() - (s.maxAgeDays || 14) * 86400000;
-  const seen = new Map();
-  for (const j of all) {
-    if (!j.title || !j.url) continue;
-    if (s.techOnly && !TECH_TITLE.test(j.title)) continue;
-    if (j.postedAt < cutoff) continue;
-    const k = dedupeKey(j);
-    const prev = seen.get(k);
-    // keep the copy with a direct ATS link, else the newest
-    if (!prev || (!prev.platform && j.platform) || (j.postedAt > prev.postedAt && !!j.platform === !!prev.platform)) seen.set(k, j);
-  }
-  return { jobs: [...seen.values()].sort((a, b) => b.postedAt - a.postedAt).slice(0, 6000), report };
+  const kept = all.filter((j) => j.title && j.url && !isBlocked(j) && j.postedAt >= cutoff && !(s.techOnly && !TECH_TITLE.test(j.title)));
+  // of duplicates keep the copy with a direct ATS link, else the newest
+  const best = kept.sort((a, b) => (!!b.platform - !!a.platform) || b.postedAt - a.postedAt);
+  await discoverBoards(kept).catch(() => {}); // more companies for the next fetch
+  return { jobs: uniqueJobs(best).sort((a, b) => b.postedAt - a.postedAt).slice(0, MAX_JOBS), report };
 }
 
 // ---------- cache ----------
 
 export async function getCache() {
   const { jobs } = await chrome.storage.local.get('jobs');
-  return jobs || { fetchedAt: 0, items: [], report: [] };
+  if (!jobs) return { fetchedAt: 0, items: [], report: [] };
+  // a list saved before the blocked sites / stricter duplicate check: clean it now
+  return { ...jobs, items: uniqueJobs((jobs.items || []).filter((j) => !isBlocked(j))) };
 }
 
 export async function refresh(settings, onProgress) {
@@ -287,13 +564,7 @@ export async function refresh(settings, onProgress) {
   const cutoff = Date.now() - (settings.jobs.maxAgeDays || 14) * 86400000;
   const byId = new Map(prev.items.filter((j) => j.postedAt >= cutoff).map((j) => [j.id, j]));
   for (const j of jobs) byId.set(j.id, j);
-  const keys = new Set();
-  const items = [...byId.values()].sort((a, b) => b.postedAt - a.postedAt).filter((j) => {
-    const k = dedupeKey(j);
-    if (keys.has(k)) return false;
-    keys.add(k);
-    return true;
-  }).slice(0, 6000);
+  const items = uniqueJobs([...byId.values()].filter((j) => !isBlocked(j)).sort((a, b) => b.postedAt - a.postedAt)).slice(0, MAX_JOBS);
   const cache = { fetchedAt: Date.now(), items, report };
   await chrome.storage.local.set({ jobs: cache });
   return cache;
@@ -310,4 +581,49 @@ export async function mark(kind, id, on = true) {
   else delete m[kind][id];
   await chrome.storage.local.set({ jobMarks: m });
   return m;
+}
+
+// ---------- country of a job (from its location text) ----------
+
+const US_STATES = 'alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|district of columbia|san francisco|seattle|boston|chicago|austin|denver|atlanta|los angeles|nyc|bay area|silicon valley|miami|dallas|houston|portland|phoenix|san diego|san jose';
+const US_CODES = 'AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC';
+// [country, case-insensitive pattern, optional case-sensitive pattern (codes)]
+const COUNTRY_RULES = [
+  ['United States', new RegExp(`\\b(united states|u\\.s\\.a?\\.?|america|${US_STATES})\\b`, 'i'), new RegExp(`\\b(USA?|US-[A-Z]{2})\\b|,\\s*(${US_CODES})\\b`)],
+  ['Canada', /\b(canada|toronto|vancouver|montreal|ontario|quebec|british columbia|alberta|calgary|ottawa)\b/i],
+  ['United Kingdom', /\b(united kingdom|england|scotland|wales|london|manchester|edinburgh|great britain|britain)\b/i, /\bUK\b/],
+  ['Ireland', /\b(ireland|dublin)\b/i], ['Germany', /\b(germany|deutschland|berlin|munich|münchen|hamburg|frankfurt)\b/i],
+  ['France', /\b(france|paris)\b/i], ['Netherlands', /\b(netherlands|amsterdam|rotterdam)\b/i], ['Spain', /\b(spain|madrid|barcelona)\b/i],
+  ['Portugal', /\b(portugal|lisbon|porto)\b/i], ['Italy', /\b(italy|milan|rome)\b/i], ['Poland', /\b(poland|warsaw|krakow|kraków|wroclaw)\b/i],
+  ['Sweden', /\b(sweden|stockholm)\b/i], ['Norway', /\b(norway|oslo)\b/i], ['Denmark', /\b(denmark|copenhagen)\b/i], ['Finland', /\b(finland|helsinki)\b/i],
+  ['Switzerland', /\b(switzerland|zurich|zürich|geneva)\b/i], ['Austria', /\b(austria|vienna)\b/i], ['Belgium', /\b(belgium|brussels)\b/i],
+  ['Czechia', /\b(czech|czechia|prague)\b/i], ['Romania', /\b(romania|bucharest)\b/i], ['Ukraine', /\b(ukraine|kyiv|kiev)\b/i],
+  ['Greece', /\b(greece|athens)\b/i], ['Hungary', /\b(hungary|budapest)\b/i], ['Bulgaria', /\b(bulgaria|sofia)\b/i], ['Serbia', /\b(serbia|belgrade)\b/i],
+  ['Croatia', /\b(croatia|zagreb)\b/i], ['Estonia', /\b(estonia|tallinn)\b/i], ['Lithuania', /\b(lithuania|vilnius)\b/i], ['Latvia', /\b(latvia|riga)\b/i],
+  ['Turkey', /\b(turkey|türkiye|istanbul)\b/i], ['Israel', /\b(israel|tel aviv)\b/i], ['United Arab Emirates', /\b(united arab emirates|uae|dubai|abu dhabi)\b/i],
+  ['Saudi Arabia', /\b(saudi arabia|riyadh)\b/i], ['India', /\b(india|bangalore|bengaluru|hyderabad|pune|mumbai|delhi|chennai|gurgaon|noida)\b/i],
+  ['Pakistan', /\b(pakistan|karachi|lahore)\b/i], ['Singapore', /\bsingapore\b/i], ['Malaysia', /\b(malaysia|kuala lumpur)\b/i],
+  ['Indonesia', /\b(indonesia|jakarta)\b/i], ['Philippines', /\b(philippines|manila)\b/i], ['Vietnam', /\b(vietnam|viet nam|ho chi minh|hanoi)\b/i],
+  ['Thailand', /\b(thailand|bangkok)\b/i], ['Taiwan', /\b(taiwan|taipei)\b/i], ['Hong Kong', /\bhong kong\b/i], ['China', /\b(china|shanghai|beijing|shenzhen)\b/i],
+  ['Japan', /\b(japan|tokyo)\b/i], ['South Korea', /\b(south korea|korea|seoul)\b/i], ['Australia', /\b(australia|sydney|melbourne|brisbane|perth)\b/i],
+  ['New Zealand', /\b(new zealand|auckland|wellington)\b/i], ['Brazil', /\b(brazil|brasil|são paulo|sao paulo)\b/i], ['Mexico', /\b(mexico|méxico|guadalajara)\b/i],
+  ['Argentina', /\b(argentina|buenos aires)\b/i], ['Colombia', /\b(colombia|bogota|bogotá|medellin)\b/i], ['Chile', /\b(chile|santiago)\b/i],
+  ['Peru', /\b(peru|lima)\b/i], ['Costa Rica', /\bcosta rica\b/i], ['South Africa', /\b(south africa|cape town|johannesburg)\b/i],
+  ['Nigeria', /\b(nigeria|lagos)\b/i], ['Kenya', /\b(kenya|nairobi)\b/i], ['Egypt', /\b(egypt|cairo)\b/i]
+];
+// regions some job sites use instead of a country
+const REGION_RULES = [['Europe', /\b(europe|emea|eu)\b/i], ['Latin America', /\b(latam|latin america|south america)\b/i], ['Asia', /\b(asia|apac)\b/i], ['Anywhere', /\b(worldwide|anywhere|global|world)\b/i]];
+
+const countryMemo = new Map();
+/** countries named in a job's location ('Anywhere', a region, or 'Not stated' when none) */
+export function countriesOf(location) {
+  const loc = String(location || '');
+  let out = countryMemo.get(loc);
+  if (out) return out;
+  out = COUNTRY_RULES.filter(([, re, codes]) => re.test(loc) || (codes && codes.test(loc))).map(([c]) => c);
+  if (!out.length) out = REGION_RULES.filter(([, re]) => re.test(loc)).map(([c]) => c);
+  if (!out.length) out = [/\bremote\b/i.test(loc) ? 'Anywhere' : 'Not stated'];
+  if (countryMemo.size > 20000) countryMemo.clear();
+  countryMemo.set(loc, out);
+  return out;
 }

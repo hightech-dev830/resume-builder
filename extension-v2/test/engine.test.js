@@ -188,3 +188,13 @@ test('autofill only treats truly empty fields as empty', () => {
   assert.equal(isFilled({ kind: 'checkbox', checked: false }), false);
   assert.equal(isFilled({ kind: 'checkbox', checked: true }), true);
 });
+
+test('"Use API key" answers through the API instead of the chat site', async () => {
+  const { apiEngine } = await import('../lib/fill.js');
+  const on = { fillUseApi: true };
+  assert.equal(apiEngine('chatgpt', on), 'openai');
+  assert.equal(apiEngine('deepseek', on), 'deepseekKey');
+  assert.equal(apiEngine('claude', on), 'claudeKey');
+  assert.equal(apiEngine('claudeCode', on), 'claudeCode');
+  assert.equal(apiEngine('chatgpt', { fillUseApi: false }), 'chatgpt');
+});

@@ -12,6 +12,7 @@ import { loadKB, examplesForAI, learnFrom, mergeLearned } from './examples.js';
 import * as store from './store.js';
 import { personalForAI, secretsFor, totalYears } from './profiles.js';
 import { openaiJson } from './openai.js';
+import { deepseekJson } from './deepseek.js';
 import { claudeJson, claudeCodeText } from './anthropic.js';
 import { askChat } from './chat.js';
 import { parseJson } from './resume.js';
@@ -73,8 +74,16 @@ export function isFilled(f) {
 }
 
 // the plan from the chosen AI; chat sites get the schema in words and answer in a JSON block
+// "Use API key" (Settings → Autofill): the chosen AI answers through its API with your key instead of its
+// chat site, so no chat tab opens. ChatGPT -> OpenAI key, DeepSeek -> DeepSeek key, Claude -> Claude key.
+export function apiEngine(engine, ai) {
+  if (!ai.fillUseApi) return engine;
+  return { chatgpt: 'openai', deepseek: 'deepseekKey', claude: 'claudeKey' }[engine] || engine;
+}
+
 async function askPlan(engine, settings, { system, user, onLog, tabId, signal, grab }) {
   const ai = settings.ai;
+  if (engine === 'deepseekKey') return deepseekJson({ apiKey: ai.deepseekKey, model: ai.deepseekModel || 'deepseek-chat', system, user: `${user}\n\nThe JSON object has this shape:\n${JSON.stringify(PLAN_SCHEMA)}`, signal }).then(cleanPlan);
   if (engine === 'openai') return openaiJson({ apiKey: ai.openaiKey, model: ai.openaiModel, system, user, schema: PLAN_SCHEMA, maxTokens: 12000, signal });
   if (engine === 'claudeKey') return claudeJson({ apiKey: ai.claudeKey, model: ai.claudeModel || 'claude-opus-5-5', system, user, schema: PLAN_SCHEMA, signal });
   const prompt = `${system}\n\n${user}\n\nAnswer with ONLY one JSON object, in a \`\`\`json code block, of this shape:\n${JSON.stringify(PLAN_SCHEMA)}`;
@@ -86,13 +95,20 @@ async function askPlan(engine, settings, { system, user, onLog, tabId, signal, g
   }
   const plan = parseJson(text);
   if (!plan || !Array.isArray(plan.actions)) throw new Error(`${FILL_ENGINES[engine]} did not answer with the expected JSON.`);
+  return cleanPlan(plan);
+}
+
+function cleanPlan(plan) {
+  if (!plan || !Array.isArray(plan.actions)) throw new Error('The AI did not answer with the expected JSON.');
   plan.actions = plan.actions.filter((a) => a && a.id && OPS.includes(a.op)).map((a) => ({ id: String(a.id), op: a.op, value: String(a.value ?? ''), question: String(a.question || '') }));
   return plan;
 }
 
 const engineReady = (engine, ai) =>
   engine === 'openai' ? (ai.openaiKey ? '' : 'add an OpenAI key in Settings → AI')
-    : engine === 'claudeKey' ? (ai.claudeKey ? '' : 'add a Claude API key in Settings → AI') : '';
+    : engine === 'deepseekKey' ? (ai.deepseekKey ? '' : 'add a DeepSeek API key in Settings → Autofill')
+      : engine === 'claudeKey' ? (ai.claudeKey ? '' : 'add a Claude API key in Settings → AI') : '';
+const ENGINE_NAME = { ...FILL_ENGINES, deepseekKey: 'DeepSeek API' };
 
 function snapshotBlock(snap, prefilled) {
   const fields = snap.fields.map((f) => {
@@ -279,13 +295,13 @@ export async function fillTab(tabId, { onLog = () => {}, engine: pick = '', sign
   const doneIds = new Set(results.filter((r) => r.ok).map((r) => r.id));
   const aiFields = snap.fields.filter((f) => !doneIds.has(f.id) && !isFilled(f) && f.kind !== 'file' && f.kind !== 'password'
     && !(/cover letter/i.test(`${f.label} ${f.question}`) && !coverLetter));
-  const engine = FILL_ENGINES[pick] ? pick : FILL_ENGINES[settings.ai.fillEngine] ? settings.ai.fillEngine : 'openai';
+  const engine = apiEngine(FILL_ENGINES[pick] ? pick : FILL_ENGINES[settings.ai.fillEngine] ? settings.ai.fillEngine : 'openai', settings.ai);
   const notReady = engineReady(engine, settings.ai);
   let aiNote = '';
   if (!aiFields.length) onLog('Step 2/2: no empty questions left for the AI');
   else if (notReady) aiNote = `${aiFields.length} question${aiFields.length > 1 ? 's' : ''} need AI: ${notReady}.`;
   else {
-    onLog(`Step 2/2: asking ${FILL_ENGINES[engine]} about ${aiFields.length} empty question${aiFields.length > 1 ? 's' : ''}`);
+    onLog(`Step 2/2: asking ${ENGINE_NAME[engine]} about ${aiFields.length} empty question${aiFields.length > 1 ? 's' : ''}`);
     const learned = await store.getLearned(profile.id);
     const examples = examplesForAI(aiFields, { url: snap.url, profile: personal, learned });
     const user = [

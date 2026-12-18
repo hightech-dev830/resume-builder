@@ -325,6 +325,44 @@ MAIL_URLS = {
 }
 MAIL_LABEL = {"gmail": "Gmail", "outlook": "Outlook"}
 
+# Outlook lives at different addresses: outlook.live.com (Outlook.com / Hotmail / Live) and
+# outlook.office.com / outlook.office365.com / outlook.cloud.microsoft (work or school,
+# Microsoft 365). The mailbox you signed in to is remembered here, so Apply goes straight to it.
+_OUTLOOK_HOSTS = ("outlook.live.com", "outlook.office.com", "outlook.office365.com",
+                  "outlook.cloud.microsoft")
+_OUTLOOK_URL_PATH = Path(__file__).resolve().parent.parent / ".cache" / "outlook_mail_url.txt"
+
+
+def _outlook_base(url: str = "") -> str:
+    """Mail root (…/mail/ or …/mail/0/) of an Outlook address, '' when it is not Outlook mail."""
+    m = re.match(r"https://([^/]+)/mail/(0/)?", url or "", re.I)
+    if not m or not any(m.group(1).lower() == h or m.group(1).lower().endswith("." + h) for h in _OUTLOOK_HOSTS):
+        return ""
+    return m.group(0)
+
+
+def mail_url(provider="gmail") -> str:
+    """Inbox address to open: Gmail, or the Outlook mailbox you last signed in to."""
+    if normalize_provider(provider) != "outlook":
+        return MAIL_URLS["gmail"]
+    try:
+        saved = _outlook_base(_OUTLOOK_URL_PATH.read_text(encoding="utf-8").strip())
+        if saved:
+            return saved
+    except Exception:
+        pass
+    return MAIL_URLS["outlook"]
+
+
+def _remember_outlook(page):
+    base = _outlook_base(page.url or "")
+    if base and base != mail_url("outlook"):
+        try:
+            _OUTLOOK_URL_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _OUTLOOK_URL_PATH.write_text(base, encoding="utf-8")
+        except Exception:
+            pass
+
 # Subjects of Greenhouse code emails (MyGreenhouse + per-application codes)
 _SUBJECT_RE = (r"MyGreenhouse security code|security code for your application|"
                r"your security code|verification code")
@@ -361,10 +399,13 @@ def outlook_logged_in(page) -> bool:
         url = (page.url or "").lower()
         if "login.live.com" in url or "login.microsoftonline.com" in url:
             return False
-        if ("outlook.live.com" in url or "outlook.office" in url) and "/mail" in url:
-            return bool(page.locator(
+        if _outlook_base(url):
+            ok = bool(page.locator(
                 "[role=listbox], [role=tree], #topSearchInput, "
                 "input[aria-label*='Search' i], button[aria-label*='New mail' i]").count())
+            if ok:
+                _remember_outlook(page)   # work/school mailboxes live on another address
+            return ok
     except Exception:
         pass
     return False
@@ -379,7 +420,7 @@ def wait_mail_login(page, provider="gmail", timeout_sec=300):
     """Open the mailbox and wait until you are signed in in the mail Chrome."""
     provider = normalize_provider(provider)
     name = MAIL_LABEL[provider]
-    page.goto(MAIL_URLS[provider], wait_until="domcontentloaded", timeout=120_000)
+    page.goto(mail_url(provider), wait_until="domcontentloaded", timeout=120_000)
     end = time.time() + timeout_sec
     told = False
     while time.time() < end:
@@ -391,6 +432,9 @@ def wait_mail_login(page, provider="gmail", timeout_sec=300):
         if not told:
             print(f"  Mail Chrome: sign in to {name} "
                   f"(the address you use on Greenhouse applications).")
+            if provider == "outlook":
+                print("  (A work or school Microsoft 365 account works too: sign in on the page "
+                      "that opens; it is remembered.)")
             print(f"  Waiting up to {timeout_sec // 60} min …")
             told = True
     return False
@@ -474,6 +518,16 @@ def _list_rows(page, provider):
                     return rows
         except Exception:
             continue
+    # Outlook often files the Greenhouse code email under Junk Email
+    try:
+        page.goto(mail_url("outlook") + "junkemail", wait_until="domcontentloaded", timeout=60_000)
+        page.wait_for_timeout(2500)
+        rows = page.evaluate(_ROWS_JS, _SUBJECT_RE) or []
+        if rows:
+            print("    Outlook: security-code email is in Junk Email "
+                  "(mark it “Not junk” so the next ones land in the inbox)")
+    except Exception:
+        pass
     return rows
 
 
@@ -481,8 +535,9 @@ def _refresh_list(page, provider, first):
     if provider == "gmail":
         page.goto(_gmail_search_url(_GMAIL_CODE_SEARCH), wait_until="domcontentloaded",
                   timeout=60_000)
-    elif first:
-        page.goto(MAIL_URLS["outlook"], wait_until="domcontentloaded", timeout=60_000)
+    elif first or "junkemail" in (page.url or "").lower() or not _outlook_base(page.url or ""):
+        # back to the inbox (after a look in Junk Email, or a sign-in page)
+        page.goto(mail_url("outlook"), wait_until="domcontentloaded", timeout=60_000)
     else:
         # Outlook updates its list live; reload only while nothing new showed up
         page.reload(wait_until="domcontentloaded", timeout=60_000)

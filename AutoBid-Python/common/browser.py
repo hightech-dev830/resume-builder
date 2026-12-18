@@ -24,6 +24,7 @@ seeded from the shared folder (keep Gmail separate).
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -209,20 +210,45 @@ def open_mail_chrome(urls=None):
 def open_browser(playwright, headless=False, bot=None):
     """Playwright persistent context for this bot's Chrome profile."""
     profile = get_profile_dir(bot)
-    try:
+
+    def launch():
         return playwright.chromium.launch_persistent_context(
             str(profile), channel="chrome", headless=headless,
             no_viewport=True,
             ignore_default_args=["--enable-automation"],
             args=["--start-maximized", "--disable-blink-features=AutomationControlled"])
+
+    def held(e):
+        # The profile is held by another Chrome: either Chrome says so ("ProcessSingleton" / "in use"),
+        # or the new Chrome hands its window to the Chrome already open on this profile and exits at
+        # once (exitCode=0) -> "Target page, context or browser has been closed".
+        msg = str(e).lower()
+        return ("processsingleton" in msg or "in use" in msg or "has been closed" in msg
+                or "exitcode=0" in msg.replace(" ", ""))
+
+    try:
+        return launch()
     except Exception as e:
-        if "ProcessSingleton" in str(e) or "in use" in str(e).lower():
+        if not held(e):
+            raise
+        first = e
+    # This bot's own Chrome (Open bot browser / an earlier run) still has the profile:
+    # close it (only windows on this profile, never your normal Chrome), drop stale locks, retry once.
+    killed = close_bot_chrome(bot)
+    print(f"  Chrome profile {profile.name} was still in use"
+          + (f" — closed {killed} Chrome process(es) on it" if killed else "")
+          + "; starting it again …")
+    time.sleep(2)
+    try:
+        return launch()
+    except Exception as e:
+        if held(e):
             raise SystemExit(
                 f"This bot's Chrome profile is already open ({profile.name}).\n"
                 f"Close that Chrome window (Open bot browser / Open mail browser) and run again.\n"
                 f"(Ashby / Greenhouse / Wellfound / mail each have their own profile — "
                 f"other bots can keep running.)"
-            ) from e
+            ) from first
         raise
 
 

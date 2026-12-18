@@ -4,7 +4,7 @@
 // lookup has a generic fallback (largest text box, last markdown block).
 (() => {
   // a newer copy replaces an older one left in the page by an earlier version of the extension
-  const VERSION = 5;
+  const VERSION = 6;
   if (window.__abChat?.v === VERSION) return;
 
   const host = location.host;
@@ -222,10 +222,10 @@
       el = document.createElement('div');
       el.id = '__ab_overlay';
       el.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;display:flex;align-items:center;justify-content:center;background:rgba(15,17,26,.35);font:14px/1.5 system-ui,sans-serif';
-      el.innerHTML = '<div style="background:rgba(20,22,34,.92);color:#fff;padding:18px 26px;border-radius:14px;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.4);max-width:420px"><div style="font-weight:700;font-size:16px;margin-bottom:4px">Auto Bid</div><div class="m"></div><div style="opacity:.7;font-size:12px;margin-top:6px">Keep this tab open until it finishes.</div></div>';
+      el.innerHTML = '<div style="background:rgba(20,22,34,.92);color:#fff;padding:18px 26px;border-radius:14px;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.4);max-width:420px"><div style="font-weight:700;font-size:16px;margin-bottom:4px">Bid Assistant</div><div class="m"></div><div style="opacity:.7;font-size:12px;margin-top:6px">Keep this tab open until it finishes.</div></div>';
       document.documentElement.appendChild(el);
     }
-    el.querySelector('.m').textContent = msg || 'Auto Bid is generating your application content…';
+    el.querySelector('.m').textContent = msg || 'Bid Assistant is generating your application content…';
   }
 
   window.__abChat = { v: VERSION, state, send, pending, lastAnswer, overlay, paste, diag };

@@ -5,7 +5,8 @@
 Flow:
   1. Collect jobs from companies.csv (public Greenhouse boards API — no login)
   2. Fill Answers / Profiles (one per candidate)
-  3. Open mail browser once → sign in to Gmail used on applications
+  3. Pick Gmail or Outlook in "Codes from", Open mail browser once → sign in to the mailbox
+     used on applications
   4. Make resume (optional) → Apply (Greenhouse Chrome + mail Chrome for security codes)
 """
 import json
@@ -641,9 +642,10 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
             "1) Collect: boards API list → descriptions + apply-form questions (?questions=true)\n"
             "2) AI tab → resume platform (Claude Code / API / …) — independent of Ashby\n"
             "3) Fill Answers / Profiles (Jobs Answers column updates after Collect)\n"
-            "4) Open mail browser once → sign in to Gmail used on applications → close it\n"
+            "4) “Codes from” Gmail or Outlook → Open mail browser once → sign in to that mailbox "
+            "(the address used on applications) → close it\n"
             "5) Select jobs → Make resume → Apply (job-boards …/jobs/<id>)\n"
-            "6) TWO Chromes: Greenhouse (form) + mail (8-char security codes from Gmail)"
+            "6) TWO Chromes: Greenhouse (form) + mail (8-char security codes from Gmail / Outlook)"
         ), justify="left").pack(anchor="w")
         row = ttk.Frame(tab, padding=(0, 12, 0, 0))
         row.pack(fill="x")
@@ -1359,7 +1361,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
                 "Apply",
                 f"Submit applications to {len(ids)} Greenhouse job(s)?\n\n"
                 "Apply opens Greenhouse Chrome + mail Chrome.\n"
-                "Sign in to Gmail first via “Open mail browser” if you have not yet."):
+                f"Sign in to {self.mail_pick.get()} first via “Open mail browser” if you have not yet."):
             return
         # bid.py reads the saved answer bank: save draft answers first
         self.flush_pending_answers(reason="before Apply")

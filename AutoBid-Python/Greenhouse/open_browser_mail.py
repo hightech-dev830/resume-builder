@@ -13,7 +13,7 @@ import sys
 
 import config  # noqa: F401  — sets AUTOBID_BOT + common on path
 from browser import get_mail_profile_dir, open_mail_chrome
-from mail_code import MAIL_LABEL, MAIL_URLS, normalize_provider
+from mail_code import MAIL_LABEL, mail_url, normalize_provider
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -27,7 +27,9 @@ def main(provider="gmail"):
     print(f"Sign in to {name} (the address you use on Greenhouse applications).")
     print("Close this Chrome before Greenhouse Apply "
           "(Apply opens Greenhouse + mail profiles together via Playwright).\n")
-    open_mail_chrome([MAIL_URLS[provider]])
+    if provider == "outlook":
+        print("Outlook.com / Hotmail and work or school (Microsoft 365) accounts both work.")
+    open_mail_chrome([mail_url(provider)])
     print("Chrome launched. This script exits; the browser stays open until you close it.")
 
 

@@ -1,4 +1,4 @@
-// The round Auto Bid button on the right edge of every page. Click: fill this page (one pass, no
+// The round Bid Assistant button on the right edge of every page. Click: fill this page (one pass, no
 // navigation). Drag it up or down to move it; the position is remembered. Hidden on the chat sites and
 // when "Show the autofill button" is off in Settings.
 (() => {
@@ -25,7 +25,7 @@
       .b.ok{background:linear-gradient(135deg,#10b981,#059669)}.b.err{background:linear-gradient(135deg,#ef4444,#b91c1c)}
       .t{position:absolute;right:56px;top:50%;transform:translateY(-50%);width:270px;background:#151826;color:#e7e9f3;font:12.5px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;padding:10px 12px;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.35);border:1px solid #2b3050;display:none;white-space:pre-line}
       .t.on{display:block}.t b{color:#fff}
-    </style><div class="t"></div><button class="b" title="Auto Bid: fill this page">${ICON}</button>`;
+    </style><div class="t"></div><button class="b" title="Bid Assistant: fill this page">${ICON}</button>`;
     btn = shadow.querySelector('.b');
     toast = shadow.querySelector('.t');
     document.documentElement.appendChild(host);

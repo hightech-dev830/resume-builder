@@ -4,7 +4,8 @@ Every job gets ONE role (from its title, and the department when the title is va
 
     ROLES (your order and %)                      e.g.
     Software Development              100%       Software / Backend / Frontend / Full-stack / Mobile Engineer
-    AI / ML Engineering                90%       AI / ML / LLM Engineer, Applied Scientist, Research Engineer
+    AI Engineering                     95%       AI / LLM / GenAI / Agents Engineer, AI Researcher
+    ML Engineering                     90%       ML / Deep Learning / Computer Vision Engineer, Applied Scientist
     …
     Not a tech role                     0%       sales, support, marketing, HR, finance, medical … (not relevant)
 
@@ -24,20 +25,24 @@ from pathlib import Path
 ROLES = [
     ("software", "Software Development", "Software", 100,
      "software / backend / frontend / full-stack / web / mobile (iOS, Android) / game engineers and developers"),
-    ("ai_ml", "AI / ML Engineering", "AI / ML", 90,
-     "AI, ML, LLM, NLP, computer-vision engineers, applied / research scientists and research engineers in AI"),
-    ("devops", "DevOps, Cloud & Infrastructure", "DevOps / Cloud", 80,
-     "DevOps, SRE, platform, cloud, infrastructure, systems / network / IT engineers, sysadmins, DBAs"),
-    ("data", "Data Engineering & Analytics", "Data", 80,
+    ("ai", "AI Engineering", "AI", 95,
+     "AI, LLM, GenAI, NLP, AI-agent engineers and developers, AI researchers, applied AI"),
+    ("ai_ml", "ML Engineering", "ML", 90,
+     "machine-learning, deep-learning, computer-vision, MLOps engineers, applied / research scientists and "
+     "research engineers in ML"),
+    ("data", "Data Engineering", "Data", 85,
      "data / analytics / BI engineers, data scientists, data / BI / business analysts"),
+    ("devops", "DevOps, Cloud & Infrastructure", "DevOps / Cloud", 80,
+     "DevOps, SRE, platform, cloud (AWS / Azure / GCP), infrastructure, systems / IT engineers, sysadmins, DBAs"),
+    ("ai_training", "AI Training & Evaluation", "AI Training", 75,
+     "AI trainers, RLHF / data annotation / labeling, AI evaluators and raters, expert contributors training AI models"),
     ("security", "Security Engineering", "Security", 70,
      "security / AppSec / product security / detection / offensive security engineers and analysts"),
     ("architecture", "Software Architecture", "Architecture", 70,
      "software / solutions / data / cloud / enterprise architects"),
-    ("ai_training", "AI Training & Evaluation", "AI Training", 70,
-     "AI trainers, RLHF / data annotation / labeling, AI evaluators and raters, expert contributors training AI models"),
-    ("hardware", "Hardware & Embedded", "Hardware", 65,
-     "hardware, electrical, embedded, firmware, FPGA / ASIC, robotics, mechanical engineers building products"),
+    ("hardware", "Hardware, Firmware & Networking", "Hardware", 65,
+     "hardware, electrical, PCB design, embedded, firmware, FPGA / ASIC, robotics, mechanical engineers building "
+     "products; network engineers and administrators"),
     ("qa", "QA & Test Automation", "QA", 50,
      "QA engineers, SDET, test automation, quality engineers"),
     ("consulting", "Software Consulting & Pre-sales", "Consulting", 60,
@@ -166,22 +171,27 @@ _RULES = [   # (role, pattern) - first match wins
     ("data", r"\b(data|analytics|business intelligence|bi|etl|dbt|big data|data warehouse)\b.*\b(engineers?|"
              r"analysts?|scientists?|developers?|modell?ers?|specialists?)\b|\bdata scien|"
              r"\b(business|systems|product|operations|reporting|bi) analysts?\b|\banalytics (lead|manager)\b"),
-    ("ai_ml", r"\b(ai|a\.i\.|ml|machine learning|llm|llms|deep learning|nlp|computer vision|genai|gen ai|"
-              r"generative ai|mlops|perception|inference|applied ai|reinforcement learning|agentic|agents?|"
-              r"speech|vision)\b.*\b(engineers?|engineering|developers?|scientists?|researchers?|"
-              r"specialists?|leads?)\b|\b(engineers?|developers?|scientists?|researchers?)\b.*\b(ai|ml|"
-              r"machine learning|llm|nlp|computer vision|genai|generative ai)\b|\b(applied|research) scientist|"
-              r"\bresearch engineer|\bml researcher|\bai researcher|member of (the )?research staff|"
+    ("ai", r"\b(ai|a\.i\.|llm|llms|nlp|genai|gen ai|generative ai|applied ai|agentic|agents?|conversational ai)\b"
+           r".*\b(engineers?|engineering|developers?|scientists?|researchers?|specialists?|leads?)\b|"
+           r"\b(engineers?|developers?|scientists?|researchers?)\b.*\b(ai|llm|llms|nlp|genai|generative ai)\b|"
+           r"\bai researcher"),
+    ("ai_ml", r"\b(ml|machine learning|deep learning|computer vision|mlops|perception|inference|"
+              r"reinforcement learning|speech|vision)\b.*\b(engineers?|engineering|developers?|scientists?|"
+              r"researchers?|specialists?|leads?)\b|\b(engineers?|developers?|scientists?|researchers?)\b.*\b("
+              r"ml|machine learning|computer vision)\b|\b(applied|research) scientist|"
+              r"\bresearch engineer|\bml researcher|member of (the )?research staff|"
               r"reinforcement learning|\bapplied research"),
-    ("devops", r"\b(devops|dev ops|site reliability|sre|platform|infrastructure|infra|cloud|systems?|network|"
-               r"networking|reliability|kubernetes|release|build|production|linux|it|database|storage|"
+    ("devops", r"\b(devops|dev ops|site reliability|sre|platform|infrastructure|infra|cloud|systems?|"
+               r"reliability|kubernetes|release|build|production|linux|it|database|storage|"
                r"observability|devsecops|virtualization|telecom|unix|windows|azure|aws|gcp)\b.*\b(engineers?|"
                r"engineering|administrators?|admins?|specialists?|operators?)\b|\bsysadmin|"
                r"system administrator|\bdba\b|\b(devops|sre)\b|\bit (manager|lead|director|specialist)\b|"
                r"\binformation technology\b|salesforce administrator|"
                r"\b(manager|director|head|lead|vp)\b.*\b(it operations|systems administration|it infrastructure|"
                r"enterprise systems|infrastructure|of it|it)\b"),
-    ("hardware", r"\b(hardware|electrical|electronics?|embedded|firmware|fpga|asic|rtl|robotics?|mechanical|"
+    ("hardware", r"\bnetwork(ing)? (engineers?|administrators?|admins?|architects?|specialists?|operators?)\b|"
+                 r"\bpcb (design|layout)|"
+                 r"\b(hardware|electrical|electronics?|embedded|firmware|fpga|asic|rtl|robotics?|mechanical|network|networking|"
                  r"mechatronics?|rf|silicon|chip|pcb|analog|power|optical|photonics?|avionics|controls?|"
                  r"board|soc|sensor|battery|motor|verification|validation|thermal|manufacturing|test equipment)"
                  r"\b.*\b(engineers?|developers?|designers?|architects?|scientists?)\b"),
@@ -286,6 +296,33 @@ def ensure_column(conn):
         conn.commit()
 
 
+# Raise when ROLES / _RULES change in a way that moves titles between roles: every job DB then
+# re-applies the rules once to the jobs it already sorted (2: AI 95 / ML 90 split, networking -> Hardware).
+RULES_VERSION = 2
+
+
+def _resort_once(conn, log):
+    """Re-apply the title rules to already-sorted jobs once after RULES_VERSION changed.
+    A title the rules cannot place keeps its role (an earlier AI decision)."""
+    conn.execute("CREATE TABLE IF NOT EXISTS roles_meta (key TEXT PRIMARY KEY, value TEXT)")
+    row = conn.execute("SELECT value FROM roles_meta WHERE key='rules_version'").fetchone()
+    if row and str(row[0]) == str(RULES_VERSION):
+        return
+    moved = 0
+    rows = conn.execute(f"SELECT id, title, {_dept_sql(conn)} AS dept, role FROM jobs "
+                        f"WHERE role IS NOT NULL AND role != '{UNCLEAR}'").fetchall()
+    for job_id, title, dept, old in rows:
+        new = role_of(title, dept)
+        if new != UNCLEAR and new != old:
+            set_role(conn, job_id, new)
+            moved += 1
+    conn.execute("INSERT OR REPLACE INTO roles_meta (key, value) VALUES ('rules_version', ?)",
+                 (str(RULES_VERSION),))
+    conn.commit()
+    if moved:
+        log(f"  roles: new relevance rules — {moved} job(s) re-sorted")
+
+
 def _dept_sql(conn):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
     parts = [c for c in ("dept_path", "department", "team") if c in cols]
@@ -314,6 +351,7 @@ def assign(conn, ai=None, only_missing=True, log=print):
 
 
 def _assign(conn, ai, only_missing, log):
+    _resort_once(conn, log)
     # relevant always follows the role (e.g. after a sync brought an older yes/no);
     # read first so a normal start does not take the write lock at all
     off = (f"role IS NOT NULL AND role != '{UNCLEAR}' "

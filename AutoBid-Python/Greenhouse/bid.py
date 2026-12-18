@@ -11,9 +11,10 @@ Flow (from your screenshots):
   3. Delete the pre-uploaded base resume (X) and upload the AI-tailored PDF (Picture 4)
   4. Click Submit application
   5. If Greenhouse shows the 8-character email security code step, read it from
-     Gmail in the separate mail Chrome (.browser-profile-mail) and submit again
+     Gmail or Outlook ("Codes from") in the separate mail Chrome (.browser-profile-mail)
+     and submit again
 
-Apply always opens TWO Playwright Chromes: Greenhouse bid + mail (Gmail).
+Apply always opens TWO Playwright Chromes: Greenhouse bid + mail (Gmail or Outlook).
 """
 import argparse
 import json

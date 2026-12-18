@@ -1,4 +1,4 @@
-# Auto Bid v2 (Chrome extension)
+# Bid Assistant v2 (Chrome extension)
 
 A half-automatic job application assistant. It does not run on its own. You pick the job, it writes an ATS-tailored resume through your ChatGPT or DeepSeek chat, and on each form page you press one button to fill what the page shows. Then you check the page and press Next or Submit yourself.
 
@@ -9,7 +9,7 @@ No server is needed. Data stays in the browser, and you can sync profiles and ap
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and pick this `extension-v2` folder.
 3. Click the toolbar icon. The panel opens on the right.
-4. Sign in with `jkrjkr` / `jkrjkr`. With Supabase sync off, this login is checked on this PC only.
+4. Sign in with `Admin` / `Admin`. With Supabase sync off, this login is checked on this PC only.
 
 ## From A to Z
 
@@ -44,7 +44,7 @@ It uses the same Supabase project as the web app, with its own tables (the web a
 
 1. Supabase → **SQL Editor** → run [supabase/migrations/004_extension_v2.sql](../supabase/migrations/004_extension_v2.sql). It creates `bid_profiles` and `bid_applications` with row level security, so each user sees only their own rows.
    Then run [supabase/migrations/005_resume_method.sql](../supabase/migrations/005_resume_method.sql): every **PDF / Word / Both** download of a resume also saves a row in `resumes` (the table the bots use) with `method = Extension2`, updated in place by later downloads of the same application.
-2. Supabase → **Authentication → Users → Add user → Create new user**: e-mail `jkrjkr@autobid.app`, password `jkrjkr`, and tick **Auto Confirm User**. The username you type in the extension, `jkrjkr`, becomes that e-mail.
+2. Supabase → **Authentication → Users → Add user → Create new user**: e-mail `jkrjkr@autobid.app`, password `jkrjkr`, and tick **Auto Confirm User**. In the extension you sign in as `Admin` (or `jkrjkr`) with that user's password; both mean that e-mail.
 3. On the extension's sign-in screen, open *Supabase sync*, tick **Sync profiles and applications with Supabase**, and sign in. The project URL and publishable key are already filled in.
 
 Every PC that signs in this way sees the same profiles and applications. Profiles and applications made earlier in local mode are uploaded at the first sync. The extension only uses the publishable key plus the signed-in user's token, never the secret key.
