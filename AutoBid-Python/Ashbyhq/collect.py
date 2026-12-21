@@ -3,7 +3,6 @@
 Roadmap (always the same, whether you click Collect / Collect today's jobs / auto-collect):
     1. Collect jobs (all boards / focus on new+today) from company career lists in companies.csv
     2. Auto-update the local job list (Jobs tab reads data/ashbyhq.db)
-    3. Auto-update Supabase (sync_db.py)
 
     python collect.py                  # all companies in companies.csv
     python collect.py --org openai     # one company (repeatable)
@@ -39,8 +38,7 @@ def main():
     started = db.now()
     conn = db.connect()
 
-    # Always: scrape -> local DB -> (job list reads that DB) -> sync Supabase.
-    # Sync runs even if you press Stop after stage 1, so scraped jobs are not left only local.
+    # scrape -> the local DB (data/autobid.db) -> the job list and the dashboard read it
     try:
         stage1 = []
         if args.org:
@@ -53,7 +51,7 @@ def main():
         from config import stop_requested, wait_while_paused
         if wait_while_paused() or stop_requested():
             print("⏸ Stopped after stage 1, as you asked. "
-                  "Scraped jobs stay in the local DB and will be synced to Supabase now.")
+                  "Scraped jobs stay in the local DB.")
         else:
             # Stage 2: EVERY relevant job still missing details - not only ones first-seen
             # in this run. Needed for jobs reopened from "not relevant" (rule-reopen) that
@@ -70,7 +68,7 @@ def main():
               f"{row['ready'] or 0} ready to bid | {row['applied'] or 0} applied")
         print(f"Local job list DB: {db.DB_PATH}")
     finally:
-        sync_supabase(conn)
+        conn.close()
 
 
 def print_today(conn, started):
@@ -91,18 +89,10 @@ def print_today(conn, started):
               + (f"  [Ashby posted {pub}]" if pub and pub != today else ""))
 
 
-def sync_supabase(conn):
-    """Keep Supabase up to date after every collection (a failure only warns)."""
-    print()
-    try:
-        import sync_db
-        sync_db.sync(conn)
-    except Exception as e:
-        print(f"! Supabase sync skipped: {str(e)[:200]}  (click 'Sync to DB' later)")
-
-
 if __name__ == "__main__":
     from config import COLLECT_LOCK
     from runlock import RunLock
+    import activity   # the dashboard shows it as running
     with RunLock(COLLECT_LOCK):   # only one collection at a time
-        main()
+        with activity.running("collect"):
+            main()

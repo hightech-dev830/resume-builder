@@ -6,7 +6,9 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
-DB_PATH = DATA_DIR / "ashbyhq.db"
+# the ONE local DB of all bots (common/localdb.py); this bot's tables are ashby_jobs, ashby_questions, …
+DB_PATH = BASE_DIR.parent / "data" / "autobid.db"
+PLATFORM = "ashby"
 
 # Shared code for all AutoBid bots (browser AI, resume, notifications, bot checks).
 sys.path.insert(0, str(BASE_DIR.parent / "common"))

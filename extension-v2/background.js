@@ -45,6 +45,8 @@ async function markApplied(appId, tabId) {
   await store.markResumeRowApplied(app.resumeRowId, saved.appliedAt).catch((e) => console.warn('Supabase status not updated:', e));
   chrome.notifications.create(`applied-${appId}`, { type: 'basic', iconUrl: 'icons/icon128.png', title: 'Application submitted', message: `${app.title} at ${app.company} saved as applied.` });
   broadcast({ type: 'app:changed', id: appId });
+  // a saved Jobright job you have now applied to: out of the saved list
+  if (/^jobright:/.test(app.jobId || '') && (await jobs.removeJob(app.jobId))) broadcast({ type: 'jobs:changed' });
   return saved;
 }
 
@@ -111,7 +113,66 @@ chrome.alarms.onAlarm.addListener(async (a) => {
   }
 });
 
+// "Jobright: save latest jobs": the signed-in Jobright tab does the work (content/jobright.js); its progress
+// is kept here so the side panel shows it after reopening
+const JOBRIGHT_URL = 'https://jobright.ai/jobs/recommend';
+async function jobrightTab() {
+  const tabs = await chrome.tabs.query({ url: 'https://jobright.ai/*' });
+  const tab = tabs.find((t) => /\/jobs\/recommend/.test(t.url || '')) || tabs[0];
+  return tab || null;
+}
+const tabLoaded = (tabId) => new Promise((resolve) => {
+  const done = () => {
+    chrome.tabs.onUpdated.removeListener(on);
+    clearTimeout(timer);
+    resolve();
+  };
+  const on = (id, info) => id === tabId && info.status === 'complete' && done();
+  const timer = setTimeout(done, 30000);
+  chrome.tabs.onUpdated.addListener(on);
+});
+const setJobrightRun = (r) => chrome.storage.session.set({ jobrightRun: r }).catch(() => {});
+
 const handlers = {
+  'jobright:start': async (msg) => {
+    let tab = await jobrightTab();
+    // (re)loaded, so the page's job data is seen from its first list
+    if (tab && /\/jobs\/recommend/.test(tab.url || '')) await chrome.tabs.reload(tab.id);
+    else if (tab) await chrome.tabs.update(tab.id, { url: JOBRIGHT_URL });
+    else tab = await chrome.tabs.create({ url: JOBRIGHT_URL, active: false });
+    await tabLoaded(tab.id);
+    const known = await jobs.jobrightKnown();
+    await setJobrightRun({ running: true, saved: 0, max: msg.max || 1000, note: 'Starting…', tabId: tab.id, at: Date.now() });
+    let ok = false;
+    for (let i = 0; i < 10 && !ok; i++) {
+      ok = await chrome.tabs.sendMessage(tab.id, { type: 'jobright:start', max: msg.max || 1000, known }).then(() => true, () => false);
+      if (!ok) await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!ok) {
+      await setJobrightRun({ running: false, note: 'Could not start on the Jobright tab: reload the extension and the Jobright tab, then try again.' });
+      throw new Error('Could not start on the Jobright tab: reload the extension and the Jobright tab, then try again.');
+    }
+    if (/\/(login|signin|sign-in)/i.test((await chrome.tabs.get(tab.id)).url || '')) throw new Error('Sign in to Jobright in that tab first, then start again.');
+    return { tabId: tab.id };
+  },
+  'jobright:stop': async () => {
+    const { jobrightRun: r } = await chrome.storage.session.get('jobrightRun');
+    if (r?.tabId) await chrome.tabs.sendMessage(r.tabId, { type: 'jobright:stop' }).catch(() => {});
+    return true;
+  },
+  'jobright:batch': async (msg) => {
+    const r = await jobs.addJobright(msg.jobs);
+    broadcast({ type: 'jobs:changed' });
+    return r;
+  },
+  'jobright:progress': async (msg, sender) => {
+    await setJobrightRun({ running: true, saved: msg.saved, blocked: msg.blocked, marked: msg.marked, noLink: msg.noLink, max: msg.max, note: msg.note || '', fields: msg.fields || '', tabId: sender.tab?.id, at: Date.now() });
+  },
+  'jobright:done': async (msg, sender) => {
+    await setJobrightRun({ running: false, saved: msg.saved, blocked: msg.blocked, marked: msg.marked, noLink: msg.noLink, max: msg.max, stopped: msg.stopped, fields: msg.fields || '', tabId: sender.tab?.id, at: Date.now(),
+      note: `${msg.stopped ? 'Stopped' : 'Done'}: ${msg.saved} saved, ${msg.marked} marked "Already Applied"${msg.blocked ? `, ${msg.blocked} LinkedIn / Indeed / iCIMS left out` : ''}${msg.noLink ? `, ${msg.noLink} without their original link (they open on Jobright)` : ''}.` });
+    chrome.notifications.create('jobright-done', { type: 'basic', iconUrl: 'icons/icon128.png', title: 'Jobright jobs saved', message: `${msg.saved} jobs saved${msg.stopped ? ' (stopped)' : ''}.` });
+  },
   'fill:sender': (msg, sender) => runFill(sender.tab.id),
   'fill:tab': async (msg) => {
     const tabId = msg.tabId || (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;

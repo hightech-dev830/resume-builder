@@ -186,7 +186,7 @@ def active(bot=None):
 
 def primary_id(bot=None):
     """The profile your jobs belonged to before profiles existed (owns the old shared
-    statuses in Supabase): the first one with the bot's own browser folders."""
+    statuses in the job DB): the first one with the bot's own browser folders."""
     ps = _read(_bot(bot))["profiles"]
     return next((p["id"] for p in ps if not p.get("browser")), ps[0]["id"])
 

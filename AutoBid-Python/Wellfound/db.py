@@ -4,7 +4,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 
-from config import DATA_DIR, DB_PATH
+from config import DATA_DIR, DB_PATH, PLATFORM
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -77,18 +77,11 @@ def now():
 
 
 def connect():
+    """This bot's tables in the one local DB of all bots (AutoBid-Python/data/autobid.db).
+    The SQL here says "jobs" / "questions"; the connection reads them as {platform}_jobs … ."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 30000")
-    # Sorts/temporary tables in RAM, not in a file in %TEMP%: when the disk is nearly full
-    # SQLite cannot create that file and fails with "unable to open database file".
-    conn.execute("PRAGMA temp_store = MEMORY")
-    try:
-        conn.execute("PRAGMA journal_mode = WAL")
-    except sqlite3.OperationalError:
-        pass
-    conn.execute("PRAGMA foreign_keys = ON")
+    import localdb
+    conn = localdb.connect(PLATFORM)
     conn.executescript(SCHEMA)
     # job statuses are kept per profile: the jobs table holds the ACTIVE profile's
     import profile_state

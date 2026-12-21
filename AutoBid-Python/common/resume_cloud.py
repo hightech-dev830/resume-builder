@@ -1,29 +1,23 @@
-"""Save the bots' tailored resumes in the Supabase table `resumes` (shared by the Ashby and
-Greenhouse bots; each bot's db.py imports it).
+"""Every tailored resume a bot makes, in the local table `resumes` (common/localdb.py), so the
+dashboard (python dashboard.py) shows resume generation and bids of all bots in one place.
 
-Same table the Resume Builder web app and Chrome extension use. Each job with a local resume
-gets one row:
-  method       = 'P_Auto_Ashby' / 'P_Auto_Greenhouse' (which bot made it)
-  source_url   = the job page URL  (used to find / update the same row next time)
-  resume_json  = the tailored resume JSON (resume.json next to the PDF)
-  template     = the PDF template of this bot's Resume tab
-  pdf_path     = absolute path of the PDF on this computer (the Word file is in the same folder)
-  resume_dir   = its folder
-  cover_letter_path = the cover letter PDF, when one was made
-  bot_status   = mapped from the local job status
+(The name is from when this went to Supabase; the bots call the same functions.)
 
+One row per platform + job + profile:
+  platform       ashby / greenhouse / wellfound
+  job_id         <platform>_jobs.id
+  profile_*      the active profile of the bot (id, name, email)
+  resume_json    the tailored resume (resume.json next to the PDF)
+  pdf_path / resume_dir / cover_letter_path
+  status         generated / applied;  bot_status = the job's status (applied, failed, …)
 A failure only warns - bidding never depends on this.
 """
 import json
 from pathlib import Path
 
 import db
-import supabase_db as supa
 
-# resumes.method (supabase/migrations/005_resume_method.sql)
-_METHODS = {"ashby": "P_Auto_Ashby", "greenhouse": "P_Auto_Greenhouse", "wellfound": "P_Auto_Wellfound"}
-
-# local jobs.status -> resumes.bot_status (Chrome extension vocabulary)
+# local jobs.status -> resumes.bot_status (same words as the Chrome extension)
 _BOT_STATUS = {
     "applied": "applied",
     "needs_you": "needs_attention",
@@ -34,9 +28,8 @@ _BOT_STATUS = {
 }
 
 
-def method():
-    import ai_settings
-    return _METHODS.get(ai_settings._bot_key() or "", "P_Auto_Ashby")
+def _platform(conn):
+    return getattr(conn, "platform", "") or __import__("config").PLATFORM
 
 
 def _g(job, col, default=None):
@@ -49,7 +42,7 @@ def _g(job, col, default=None):
 
 
 def _bot_status(job_status):
-    return _BOT_STATUS.get(job_status or "", "")
+    return _BOT_STATUS.get(job_status or "", job_status or "")
 
 
 def _resume_status(job_status):
@@ -61,11 +54,21 @@ def _applied_at(job):
 
 
 def _ensure_resume_id(conn):
-    """jobs.resume_id (public.resumes.id), added when this bot's table does not have it yet."""
+    """jobs.resume_id (resumes.id), added when this bot's table does not have it yet."""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
     if "resume_id" not in cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN resume_id INTEGER")
         conn.commit()
+
+
+def _profile():
+    """(id, name, email) of the bot's active profile."""
+    try:
+        import profiles
+        p = profiles.active() or {}
+        return p.get("id") or "", p.get("name") or "", profiles.email_of(p) or ""
+    except Exception:
+        return "", "", ""
 
 
 def _files(pdf):
@@ -75,7 +78,7 @@ def _files(pdf):
     try:
         data = json.loads((folder / "resume.json").read_text(encoding="utf-8"))
         if isinstance(data, dict) and data:
-            out["resume_json"] = data
+            out["resume_json"] = json.dumps(data, ensure_ascii=False)
     except Exception:
         pass
     cover = sorted(folder.glob("*_CoverLetter.pdf"))
@@ -92,22 +95,27 @@ def _template():
         return ""
 
 
-def _row(job, ai_provider="", ai_model=""):
+def _row(conn, job, ai_provider="", ai_model=""):
     pdf = Path(_g(job, "resume_path", "") or "")
+    pid, pname, pemail = _profile()
     row = {
+        "platform": _platform(conn),
+        "job_id": job["id"],
+        "profile_id": pid,
+        "profile_name": pname,
+        "profile_email": pemail,
         "company": _g(job, "company") or _g(job, "org", ""),
         "role": _g(job, "title", ""),
         "job_link": _g(job, "job_url") or _g(job, "apply_url", ""),
+        "apply_url": _g(job, "apply_url", ""),
         "location": _g(job, "location", ""),
         "salary": _g(job, "compensation_tiers") or _g(job, "compensation", ""),
         "jd": _g(job, "description", ""),
         "resume_dir": str(pdf.parent) if pdf.name else "",
         "pdf_path": str(pdf) if pdf.name else "",
         "status": _resume_status(_g(job, "status")),
-        "method": method(),
-        "source_url": _g(job, "job_url") or _g(job, "apply_url", ""),
-        "apply_url": _g(job, "apply_url", ""),
         "bot_status": _bot_status(_g(job, "status")),
+        "note": _g(job, "note", ""),
         "applied_at": _applied_at(job),
         "updated_at": db.now(),
     }
@@ -122,90 +130,70 @@ def _row(job, ai_provider="", ai_model=""):
     return row
 
 
-def _find_id(source_url, resume_id=None):
-    """Existing resumes.id for this job, or None."""
-    if resume_id:
-        return int(resume_id)
-    if not source_url:
-        return None
-    params = {"select": "id", "method": f"eq.{method()}", "source_url": f"eq.{source_url}",
-              "order": "id.desc", "limit": "1"}
-    # the same job can have a resume per profile: only this profile's row (by its email)
-    try:
-        import resume
-        email = resume.profile_contact()["email"]
-    except Exception:
-        email = ""
-    if email:
-        params["resume_json->basics->>email"] = f"ilike.{email}"
-    rows = supa.request("GET", "resumes", params) or []
-    return rows[0]["id"] if rows else None
+def _find_id(conn, platform, job_id, profile_id):
+    r = conn.execute("SELECT id FROM resumes WHERE platform=? AND job_id=? AND profile_id=? "
+                     "ORDER BY id DESC LIMIT 1", (platform, job_id, profile_id)).fetchone()
+    return r[0] if r else None
 
 
 def push_one(conn, job_id, ai_provider="", ai_model=""):
-    """Upsert this job's resume into public.resumes. Returns resumes.id or None."""
+    """Save (insert or update) this job's resume in the resumes table. Returns resumes.id."""
     _ensure_resume_id(conn)
     job = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if not job or not _g(job, "resume_path"):
         return None
-    body = _row(job, ai_provider, ai_model)
-    rid = _find_id(body["source_url"], _g(job, "resume_id"))
+    body = _row(conn, job, ai_provider, ai_model)
+    rid = _find_id(conn, body["platform"], job_id, body["profile_id"])
     if rid:
-        supa.request("PATCH", "resumes", {"id": f"eq.{rid}"}, body, prefer="return=minimal")
+        sets = ", ".join(f"{k}=?" for k in body)
+        conn.execute(f"UPDATE resumes SET {sets} WHERE id=?", [*body.values(), rid])
     else:
-        out = supa.request("POST", "resumes", None, body, prefer="return=representation")
-        if not out:
-            return None
-        rid = out[0]["id"] if isinstance(out, list) else out["id"]
+        body["created_at"] = body["updated_at"]
+        cols = ", ".join(body)
+        cur = conn.execute(f"INSERT INTO resumes ({cols}) VALUES ({', '.join('?' * len(body))})",
+                           list(body.values()))
+        rid = cur.lastrowid
     conn.execute("UPDATE jobs SET resume_id=? WHERE id=?", (rid, job_id))
     conn.commit()
     return rid
 
 
 def push_all(conn, say=print, everything=False):
-    """Upload the local resumes that are not in public.resumes yet (no resumes.id saved here,
-    e.g. the upload failed when the resume was made). A resume already there is kept up to
-    date as it happens (set_resume / update_status), so it is not sent again.
-    everything=True: send every resume again."""
+    """Save the resumes of jobs that have a PDF but no row in the resumes table yet."""
     _ensure_resume_id(conn)
-    sql = "SELECT id FROM jobs WHERE resume_path IS NOT NULL AND resume_path != ''"
-    if not everything:
-        sql += " AND resume_id IS NULL"
-    rows = conn.execute(sql).fetchall()
+    platform, (pid, _, _) = _platform(conn), _profile()
+    have = {r[0] for r in conn.execute("SELECT job_id FROM resumes WHERE platform=? AND profile_id=?",
+                                       (platform, pid))}
+    rows = [r for r in conn.execute("SELECT id FROM jobs WHERE COALESCE(resume_path, '') != ''")
+            if everything or r[0] not in have]
     if not rows:
-        say("  resumes table: nothing new to upload")
+        say("  resumes table: nothing new")
         return 0
-    ok = fail = 0
+    ok = 0
     for r in rows:
         try:
-            if push_one(conn, r["id"]) is not None:
-                ok += 1
-            else:
-                fail += 1
+            ok += push_one(conn, r[0]) is not None
         except Exception as e:
-            fail += 1
-            say(f"  ! resume {str(r['id'])[:8]}…: {str(e)[:120]}")
-    say(f"  resumes table: {ok} uploaded / updated" + (f", {fail} failed" if fail else ""))
+            say(f"  ! resume {str(r[0])[:8]}…: {str(e)[:120]}")
+    say(f"  resumes table: {ok} saved")
     return ok
 
 
 def update_status(conn, job_id):
-    """After a bid status change: keep resumes.bot_status / applied_at in sync."""
+    """After a bid status change: the resume row follows (bot_status, status, applied_at)."""
     _ensure_resume_id(conn)
     job = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if not job:
         return
-    rid = _g(job, "resume_id")
+    rid = _find_id(conn, _platform(conn), job_id, _profile()[0])
     if not rid:
         if _g(job, "resume_path"):
-            try:
-                push_one(conn, job_id)
-            except Exception:
-                pass
+            push_one(conn, job_id)
         return
     body = {
         "bot_status": _bot_status(_g(job, "status")),
         "status": _resume_status(_g(job, "status")),
+        "note": _g(job, "note", ""),
         "applied_at": _applied_at(job),
         "updated_at": db.now(),
     }
@@ -214,7 +202,5 @@ def update_status(conn, job_id):
         body["pdf_path"] = str(pdf)
         body["resume_dir"] = str(pdf.parent)
         body.update({k: v for k, v in _files(pdf).items() if k == "cover_letter_path"})
-    try:
-        supa.request("PATCH", "resumes", {"id": f"eq.{rid}"}, body, prefer="return=minimal")
-    except Exception:
-        pass
+    conn.execute(f"UPDATE resumes SET {', '.join(f'{k}=?' for k in body)} WHERE id=?", [*body.values(), rid])
+    conn.commit()

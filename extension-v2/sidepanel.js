@@ -15,7 +15,7 @@ import { CLAUDE_MODELS, CLAUDE_MODEL_NAMES, CLAUDE_CODE_MODELS } from './lib/ant
 import { openaiChat, OPENAI_MODELS } from './lib/openai.js';
 import { htmlToPdf } from './lib/pdf.js';
 import { resumeDocx, coverDocx, styleFromHtml, DOCX_TYPE } from './lib/docx.js';
-import { emptyProfile, importProfile, PERSONAL_FIELDS, STACK_MODES, syncBasics, totalYears } from './lib/profiles.js';
+import { emptyProfile, exportProfileData, importProfile, PERSONAL_FIELDS, STACK_MODES, syncBasics, totalYears } from './lib/profiles.js';
 import { esc, timeAgo, localDay, slug, fileName, b64ToBytes, bytesToB64, hostOf } from './lib/util.js';
 import { configured as sbConfigured } from './lib/supabase.js';
 
@@ -25,6 +25,7 @@ const STATUSES = { draft: 'Draft', resume_ready: 'Resume ready', filling: 'Filli
 const STATUS_CHIP = { applied: 'green', interview: 'blue', offer: 'green', rejected: 'red', skipped: '', filling: 'amber', resume_ready: 'acc', draft: '' };
 const ENGINES = { deepseek: 'DeepSeek chat', chatgpt: 'ChatGPT chat', openai: 'OpenAI API' };
 // work mode (Remote), currency (any), sort (latest) and seniority (any) are fixed, with no control for them
+const DEFAULT_JR_FILTERS = () => ({ ...DEFAULT_FILTERS, mode: '', hideAppliedCo: false });
 const DEFAULT_FILTERS = { source: '', type: '', mode: 'Remote', age: '', currency: '', sort: 'latest', platforms: [], seniority: '', categories: [], countries: [], skills: [], relMin: '', relMax: '', from: '', to: '', hideApplied: true, hideAppliedCo: true, hideViewed: false, hideFlagged: true };
 
 const I = {
@@ -33,6 +34,7 @@ const I = {
   send: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>',
   list: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>',
   gear: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  plus: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   refresh: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg>',
   spark: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg>',
   dl: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>',
@@ -49,10 +51,11 @@ const LOGO_SM = `<div class="logo sm">${I.spark.replace(/16/g, '15')}</div>`;
 const S = {
   session: null, settings: null, profiles: [], apps: [], active: { profileId: '', appId: '' },
   view: 'home', menu: false, toast: null,
-  jobs: { cache: null, marks: null, page: 1, q: '', field: 'all', showFilters: false, f: { ...DEFAULT_FILTERS }, busy: false, progress: '' },
+  // scope 'all' = Browse Jobs, 'jobright' = Jobright Jobs (the saved Jobright list); each has its own filters (f is the shown one)
+  jobs: { cache: null, jr: null, marks: null, scope: 'all', page: 1, q: '', field: 'all', showFilters: false, f: { ...DEFAULT_FILTERS }, fAll: null, fJr: null, busy: false, progress: '' },
   wiz: { step: 1, mode: 'ai', json: '', app: null, text: '', ats: null, val: null, busy: '', status: '', statusKind: '', engine: '', abort: null, log: [], coverBusy: false, coverStatus: '', fillBusy: false, files: [] },
   prof: { editId: null, tab: 'personal', draft: null },
-  apps_f: { q: '', status: '', profile: '' }
+  apps_f: { q: '', status: '', profile: '', day: '' } // day: '' | 'created' (started today) | 'applied' (submitted today)
 };
 
 // ---------- helpers ----------
@@ -229,13 +232,15 @@ function viewHome() {
   ${!S.profiles.length ? `<div class="card" style="border-color:rgba(124,108,255,.5)"><b>Start with a profile.</b><div class="muted" style="margin:4px 0 8px">A profile holds one candidate's contact details, form answers and work history.</div><button class="btn sm" data-act="newProfile">Create profile</button></div>` : ''}
   <div class="sec-title">Today</div>
   <div class="stats">
-    <div class="stat c1">${I.users}<div class="n">${S.profiles.length}</div><div class="l">Profiles</div></div>
-    <div class="stat c2">${I.list}<div class="n">${today}</div><div class="l">Applications today</div></div>
-    <div class="stat c3">${I.send}<div class="n">${applied}</div><div class="l">Submitted today</div></div>
+    <button class="stat c1" data-act="nav" data-v="profiles" title="Open Profiles">${I.users}<div class="n">${S.profiles.length}</div><div class="l">Profiles</div></button>
+    <button class="stat c2" data-act="nav" data-v="apps" data-day="created" title="Applications started today">${I.list}<div class="n">${today}</div><div class="l">Applications today</div></button>
+    <button class="stat c3" data-act="nav" data-v="apps" data-day="applied" title="Applications submitted today">${I.send}<div class="n">${applied}</div><div class="l">Submitted today</div></button>
   </div>
   <div class="sec-title">Quick actions</div>
   <button class="qa c1" data-act="newProfile"><span class="ic">${I.users}</span>Create Profile<span class="chev">${I.chev}</span></button>
   <button class="qa c2" data-act="nav" data-v="jobs"><span class="ic">${I.case}</span>Browse Jobs<span class="chev">${I.chev}</span></button>
+  <button class="qa c6" data-act="nav" data-v="jobs" data-scope="jobright"><span class="ic">${I.case}</span>Jobright Jobs${S.jobs.jr ? ` <span class="dim" style="font-weight:400">(${S.jobs.jr.items.length.toLocaleString()} saved)</span>` : ''}<span class="chev">${I.chev}</span></button>
+  ${jobrightAction()}
   <button class="qa c3" data-act="applyCurrent"><span class="ic">${I.send}</span>Apply to Job (current tab)<span class="chev">${I.chev}</span></button>
   <button class="qa c4" data-act="nav" data-v="apps"><span class="ic">${I.list}</span>Applications<span class="chev">${I.chev}</span></button>
   <button class="qa c5" data-act="nav" data-v="settings"><span class="ic">${I.gear}</span>Settings<span class="chev">${I.chev}</span></button>
@@ -280,7 +285,7 @@ function jobFilters() {
   const q = J.q.trim().toLowerCase();
   const [postLo, postHi] = postedWindow(f);
   const ptech = profileTechSet(profile()?.resume);
-  let items = (J.cache?.items || []).filter((j) => {
+  let items = scopeItems().filter((j) => {
     if (f.source && j.source !== f.source) return false;
     if (f.type && j.type !== f.type) return false;
     if (f.mode && j.workMode !== f.mode) return false;
@@ -339,9 +344,33 @@ const NO_PLATFORM = 'Job site link (no ATS)';
 const FIXED_FILTERS = ['sort', 'mode', 'currency', 'seniority', 'from', 'to']; // set, but not choices on the page
 const activeFilterCount = (f) => Object.entries(f).filter(([k, v]) => !FIXED_FILTERS.includes(k) && (Array.isArray(v) ? v.length : v) && !(k === 'hideApplied' || k === 'hideAppliedCo' || k === 'hideFlagged')).length;
 
+// the jobs the shown board lists
+const scopeItems = () => (S.jobs.scope === 'jobright' ? S.jobs.jr?.items || [] : S.jobs.cache?.items || []);
+const findJob = (id) => [...(S.jobs.cache?.items || []), ...(S.jobs.jr?.items || [])].find((x) => x.id === id);
+function setScope(scope) {
+  const J = S.jobs;
+  J.scope = scope;
+  J.f = scope === 'jobright' ? (J.fJr ||= DEFAULT_JR_FILTERS()) : (J.fAll ||= { ...DEFAULT_FILTERS });
+  J.page = 1;
+}
+
+// the bar under the search box: Browse Jobs (fetch status) or Jobright Jobs (the Jobright run)
+function jobsStatus(all) {
+  const J = S.jobs;
+  if (J.scope === 'jobright') {
+    const r = S.jr || {};
+    return `<div class="dim" style="margin:-2px 0 8px">${all.length.toLocaleString()} saved from Jobright${
+      r.running ? ` · saving: ${r.saved || 0} / ${r.max || 1000}` : r.note ? ` · ${esc(r.note)}` : ''} · <a href="#" data-act="jobrightCopy">Copy links</a></div>`;
+  }
+  return J.busy || J.progress ? `<div class="dim" style="margin:-2px 0 8px">${esc(J.progress)}</div>` : `<div class="dim" style="margin:-2px 0 8px">${J.cache.fetchedAt ? `Updated ${timeAgo(J.cache.fetchedAt)} · ${all.length.toLocaleString()} jobs cached` : 'No jobs yet: press ↻ to fetch.'}${
+    (J.cache.report || []).some((r) => r.errors.length) ? ` · <a href="#" data-act="jobReport">${J.cache.report.filter((r) => r.errors.length).length} source problem(s)</a>` : ''}</div>`;
+}
+
 function viewJobs() {
   const J = S.jobs;
-  if (!J.cache) return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>Jobs</h2></div><div class="empty"><span class="spin"></span></div>`;
+  const jr = J.scope === 'jobright';
+  const name = jr ? 'Jobright Jobs' : 'Jobs';
+  if (!J.cache || !J.jr) return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>${name}</h2></div><div class="empty"><span class="spin"></span></div>`;
   const items = jobFilters();
   const per = 20;
   const pages = Math.max(1, Math.ceil(items.length / per));
@@ -350,7 +379,7 @@ function viewJobs() {
   const bids = new Map();
   for (const a of S.apps) for (const k of [a.url, a.jobId]) if (k) bids.set(k, (bids.get(k) || 0) + 1);
   const n = activeFilterCount(J.f);
-  const all = J.cache.items;
+  const all = scopeItems();
   const techCounts = new Map();
   for (const j of all) for (const t of j.tech || []) techCounts.set(t, (techCounts.get(t) || 0) + 1);
   const topTech = [...techCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([t]) => t).sort();
@@ -368,15 +397,18 @@ function viewJobs() {
       const n = counts ? counts.get(v) || 0 : null;
       return `<label${n === 0 ? ' class="none"' : ''}><input type="checkbox" data-ms="${key}" value="${esc(v)}"${f[key].includes(v) ? ' checked' : ''}>${esc(v)}${n != null ? `<span class="n">${n}</span>` : ''}</label>`;
     }).join('') || '<div class="dim">None yet</div>'}</div></details>`;
-  return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>Jobs <span class="dim">(${items.length.toLocaleString()})</span></h2>${profileSelect()}</div>
+  return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>${name} <span class="dim">(${items.length.toLocaleString()})</span></h2>${profileSelect()}</div>
   <div class="search"><div class="box"><input data-bind="jobs.q" data-live placeholder="Search jobs" value="${esc(J.q)}">
     <select data-change="jobField">${opt('all', 'All fields', J.field)}${opt('title', 'Title', J.field)}${opt('company', 'Company', J.field)}${opt('description', 'Description', J.field)}</select></div>
     <button class="icon-btn" style="width:auto;padding:0 9px;gap:4px" data-act="toggleFilters">${I.filter}${n ? ` ${n}` : ''}</button>
-    <button class="icon-btn" data-act="refreshJobs" title="Fetch new jobs"${J.busy ? ' disabled' : ''}>${J.busy ? '<span class="spin"></span>' : I.refresh}</button></div>
-  ${J.busy || J.progress ? `<div class="dim" style="margin:-2px 0 8px">${esc(J.progress)}</div>` : `<div class="dim" style="margin:-2px 0 8px">${J.cache.fetchedAt ? `Updated ${timeAgo(J.cache.fetchedAt)} · ${all.length.toLocaleString()} jobs cached` : 'No jobs yet: press ↻ to fetch.'}${
-    (J.cache.report || []).some((r) => r.errors.length) ? ` · <a href="#" data-act="jobReport">${J.cache.report.filter((r) => r.errors.length).length} source problem(s)</a>` : ''}</div>`}
+    ${jr ? (S.jr?.running ? '<button class="btn sm red" data-act="jobrightStop" title="Stop saving Jobright jobs">Stop</button>'
+      : '<button class="icon-btn" data-act="jobrightStart" title="Save the latest Jobright jobs (up to 1000) from your signed-in Jobright tab">' + I.refresh + '</button>')
+    : `<button class="icon-btn" data-act="addPageJobs" title="Add the jobs on the page open in this window (a Jobright list, a Workday search, a careers page or one posting)"${J.busy ? ' disabled' : ''}>${I.plus}</button>
+    <button class="icon-btn" data-act="refreshJobs" title="Fetch new jobs"${J.busy ? ' disabled' : ''}>${J.busy ? '<span class="spin"></span>' : I.refresh}</button>`}</div>
+  ${jobsStatus(all)}
   ${J.showFilters ? `<div class="filters"><div class="grid2">
-    <select data-f="source">${opt('', 'All sources', f.source)}${Object.entries(jobsLib.SOURCES).filter(([k]) => k !== 'manual').map(([k, v]) => opt(k, v, f.source)).join('')}</select>
+    ${jr ? `<select data-f="mode" title="Work mode">${opt('', 'Any work mode', f.mode)}${[['Remote', 'Remote'], ['Hybrid', 'Hybrid'], ['Onsite', 'On-site']].map(([v, l]) => opt(v, l, f.mode)).join('')}</select>`
+      : `<select data-f="source">${opt('', 'All sources', f.source)}${Object.entries(jobsLib.SOURCES).filter(([k]) => k !== 'manual' && k !== 'jobright').map(([k, v]) => opt(k, v, f.source)).join('')}</select>`}
     <select data-f="type">${opt('', 'All types', f.type)}${['Full-time', 'Part-time', 'Contract', 'Internship', 'Freelance'].map((v) => opt(v, v, f.type)).join('')}</select>
     <select data-f="age" title="Posted date">${opt('', 'Any time', f.age)}${[['today', 'Posted today'], ['yesterday', 'Yesterday'], ['24', 'Past 24 hours'], ['72', 'Past 3 days'], ['168', 'Past week'], ['336', 'Past 2 weeks'], ['720', 'Past month'], ['range', 'Custom dates…']].map(([v, l]) => opt(v, l, f.age)).join('')}</select>
     ${f.age === 'range' ? `<label class="f" style="margin:0">Posted from<input class="in" type="date" data-f="from" value="${esc(f.from || '')}" max="${esc(f.to || '')}"></label>
@@ -392,7 +424,7 @@ function viewJobs() {
     <label class="check"><input type="checkbox" data-fc="hideViewed"${f.hideViewed ? ' checked' : ''}>Hide viewed</label>
     <label class="check"><input type="checkbox" data-fc="hideFlagged"${f.hideFlagged ? ' checked' : ''}>Hide flagged</label>
   </div><div class="foot"><span>Active filters: ${n}</span><a href="#" data-act="resetFilters">Reset filters</a></div></div>` : ''}
-  ${page.length ? page.map((j) => jobCard(j, bids.get(j.url) || bids.get(j.id) || 0)).join('') : `<div class="empty">${all.length ? 'No jobs match these filters.' : 'Press ↻ to fetch jobs.'}</div>`}
+  ${page.length ? page.map((j) => jobCard(j, bids.get(j.url) || bids.get(j.id) || 0)).join('') : `<div class="empty">${all.length ? 'No jobs match these filters.' : jr ? 'No Jobright jobs saved yet: press ↻ to save the latest 1000 from your Jobright tab.' : 'Press ↻ to fetch jobs.'}</div>`}
   ${pages > 1 ? `<div class="pager"><span>${items.length.toLocaleString()} jobs</span><span class="row"><button class="btn xs ghost" data-act="page" data-d="-1"${J.page <= 1 ? ' disabled' : ''}>Prev</button>
     Page ${J.page} of ${pages}<button class="btn xs ghost" data-act="page" data-d="1"${J.page >= pages ? ' disabled' : ''}>Next</button></span><span>${per} per page</span></div>` : ''}`;
 }
@@ -411,14 +443,20 @@ function jobCard(j, bidCount) {
 }
 
 async function loadJobs() {
-  [S.jobs.cache, S.jobs.marks] = await Promise.all([jobsLib.getCache(), jobsLib.getMarks()]);
-  const { jobFilters: saved } = await chrome.storage.local.get('jobFilters');
-  if (saved) {
-    const { matchMin, matchMax, category, mode, currency, sort, seniority, ...rest } = saved; // controls removed / replaced
-    S.jobs.f = { ...DEFAULT_FILTERS, ...rest, categories: rest.categories || (category ? [category] : []) };
+  const J = S.jobs;
+  J.jr = await jobsLib.getJobright(); // first: it moves Jobright jobs out of an older job feed cache
+  [J.cache, J.marks] = await Promise.all([jobsLib.getCache(), jobsLib.getMarks()]);
+  if (!J.fAll) {
+    const { jobFilters: saved, jobrightFilters: jrSaved } = await chrome.storage.local.get(['jobFilters', 'jobrightFilters']);
+    if (saved) {
+      const { matchMin, matchMax, category, mode, currency, sort, seniority, ...rest } = saved; // controls removed / replaced
+      J.fAll = { ...DEFAULT_FILTERS, ...rest, source: rest.source === 'jobright' ? '' : rest.source, categories: rest.categories || (category ? [category] : []) };
+    }
+    if (jrSaved) J.fJr = { ...DEFAULT_JR_FILTERS(), ...jrSaved };
+    setScope(J.scope);
   }
 }
-const saveFilters = () => chrome.storage.local.set({ jobFilters: S.jobs.f });
+const saveFilters = () => chrome.storage.local.set(S.jobs.scope === 'jobright' ? { jobrightFilters: S.jobs.f } : { jobFilters: S.jobs.f });
 
 // ---------- application wizard ----------
 
@@ -594,10 +632,22 @@ async function saveApp(patch = {}) {
 }
 
 // the job is applied: saved here, and its resume row in Supabase too (when its resume was downloaded)
+// "Jobright: save 1000 latest jobs" on the home page, with its progress while it runs
+function jobrightAction() {
+  const r = S.jr || {};
+  const line = r.running
+    ? `${r.saved || 0} / ${r.max || 1000} saved · ${r.marked || 0} marked "Already Applied"${r.note ? ` · ${esc(r.note)}` : ''}`
+    : r.note ? esc(r.note) : 'Reads the newest jobs in your signed-in Jobright tab, saves them (not LinkedIn / Indeed / iCIMS) to Jobright Jobs and marks each "Already Applied" on Jobright.';
+  return `<div class="qa c6 jr${r.running ? ' busy' : ''}"><span class="ic">${r.running ? '<span class="spin"></span>' : I.case}</span><div class="grow"><div>Jobright: save 1000 latest jobs</div><div class="dim" style="font-weight:400">${line}</div></div>
+    <div class="col">${r.running ? '<button class="btn sm red" data-act="jobrightStop">Stop</button>' : '<button class="btn sm" data-act="jobrightStart">Start</button>'}</div></div>`;
+}
+
 async function setApplied() {
   const first = S.wiz.app.status !== 'applied';
   const at = first ? Date.now() : S.wiz.app.appliedAt || Date.now();
   await saveApp({ status: 'applied', appliedAt: at });
+  // a saved Jobright job you have applied to: out of the saved list
+  if (/^jobright:/.test(S.wiz.app.jobId || '') && (await jobsLib.removeJob(S.wiz.app.jobId))) await loadJobs();
   const err = await store.markResumeRowApplied(S.wiz.app.resumeRowId, at).then(() => '', (e) => e.message);
   toast(err ? `Saved as applied (Supabase not updated: ${err})` : first ? 'Saved as applied.' : 'Already applied.', err ? 'err' : 'ok');
 }
@@ -866,8 +916,11 @@ function viewApps() {
   const A = S.apps;
   const f = S.apps_f;
   const q = f.q.toLowerCase();
-  const list = A.filter((a) => (!f.status || a.status === f.status) && (!f.profile || a.profileId === f.profile) && (!q || `${a.title} ${a.company}`.toLowerCase().includes(q)));
-  return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>Applications <span class="dim">(${list.length})</span></h2><button class="btn sm" data-act="newApp">+ New</button></div>
+  const byDay = (a) => (f.day === 'created' ? sameDay(a.createdAt) : f.day === 'applied' ? a.status === 'applied' && sameDay(a.appliedAt) : true);
+  const list = A.filter((a) => byDay(a) && (!f.status || a.status === f.status) && (!f.profile || a.profileId === f.profile) && (!q || `${a.title} ${a.company}`.toLowerCase().includes(q)));
+  const dayName = { created: 'Applications today', applied: 'Submitted today' }[f.day];
+  return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>${dayName || 'Applications'} <span class="dim">(${list.length})</span></h2><button class="btn sm" data-act="newApp">+ New</button></div>
+  ${dayName ? `<div class="chips" style="margin:-2px 0 8px"><span class="chip acc">${dayName}</span><a href="#" data-act="appsAllDays">Show all applications</a></div>` : ''}
   <div class="search"><div class="box"><input data-bind="apps_f.q" data-live placeholder="Search title or company" value="${esc(f.q)}"></div></div>
   <div class="grid2" style="margin-bottom:10px"><select class="in" data-change="appsStatus">${opt('', 'All statuses', f.status)}${Object.entries(STATUSES).map(([k, v]) => opt(k, v, f.status)).join('')}</select>
     <select class="in" data-change="appsProfile">${opt('', 'All profiles', f.profile)}${S.profiles.map((p) => opt(p.id, p.name, f.profile)).join('')}</select></div>
@@ -886,9 +939,9 @@ function viewProfiles() {
   return `<div class="bar"><button class="back" data-act="nav" data-v="home">←</button><h2>Profiles</h2><label class="btn sm ghost" style="cursor:pointer">Import<input type="file" accept=".json" hidden data-change="importProfile"></label><button class="btn sm" data-act="newProfile">+ New</button></div>
   ${S.profiles.length ? S.profiles.map((p) => `<div class="pcard${p.id === profile()?.id ? ' on' : ''}"><div class="avatar">${esc((p.name || '?')[0].toUpperCase())}</div>
     <div class="grow" style="min-width:0"><div style="font-weight:700">${esc(p.name)}</div><div class="dim">${esc(p.resume?.basics?.label || '')} · ${(p.resume?.work || []).length} jobs · ${totalYears(p.resume)} yrs</div></div>
-    <div class="row">${p.id === profile()?.id ? '<span class="chip acc">Active</span>' : `<button class="btn xs ghost" data-act="useProfile" data-id="${esc(p.id)}">Use</button>`}<button class="btn xs" data-act="editProfile" data-id="${esc(p.id)}">Edit</button></div></div>`).join('')
+    <div class="row">${p.id === profile()?.id ? '<span class="chip acc">Active</span>' : `<button class="btn xs ghost" data-act="useProfile" data-id="${esc(p.id)}">Use</button>`}<button class="btn xs ghost" data-act="exportProfile" data-id="${esc(p.id)}" title="Save this profile as a JSON file">Export</button><button class="btn xs" data-act="editProfile" data-id="${esc(p.id)}">Edit</button></div></div>`).join('')
     : '<div class="empty">No profiles yet. Create one, or import a JSON file (a full profile or a JSON Resume).</div>'}
-  <div class="dim" style="margin-top:10px">Import format: see <b>profiles/sample-profile.json</b> in the extension folder. Secrets (password, SSN last 4, date of birth) stay on this PC.</div>`;
+  <div class="dim" style="margin-top:10px">Export saves the whole profile (personal info, education, other answers, experience, preferences) as one JSON file; Import reads it back. The job-site password is never in the file. Example: <b>profiles/sample-profile.json</b> in the extension folder.</div>`;
 }
 
 function viewProfileEdit() {
@@ -944,7 +997,12 @@ function educationEditor(d) {
 
 function collectProfile() {
   const d = S.prof.draft;
+  const was = { ...d.personal };
   for (const el of $app.querySelectorAll('[data-pf]')) d.personal[el.dataset.pf] = el.value;
+  // first / last name changed and the full name was not: the full name follows
+  const pe = d.personal;
+  if ((pe.first_name !== was.first_name || pe.last_name !== was.last_name) && pe.full_name === was.full_name
+    && (!was.full_name || was.full_name === [was.first_name, was.last_name].filter(Boolean).join(' '))) pe.full_name = [pe.first_name, pe.last_name].filter(Boolean).join(' ');
   for (const el of $app.querySelectorAll('[data-edu]')) d.resume.education[Number(el.dataset.edu)][el.dataset.k] = el.value.trim();
   for (const el of $app.querySelectorAll('[data-job]')) {
     const w = d.resume.work[Number(el.dataset.job)];
@@ -954,7 +1012,18 @@ function collectProfile() {
     else w[k] = el.value.trim();
   }
   const json = document.getElementById('resumeJson');
-  if (json) d.resume = JSON.parse(json.value);
+  if (json) {
+    // edits made on the Resume JSON tab: header changes go to the Personal tab too (which the resume follows)
+    const old = d.resume.basics || {};
+    d.resume = JSON.parse(json.value);
+    const b = d.resume.basics || {};
+    const link = (x, n) => (x.profiles || []).find((r) => String(r.network || '').toLowerCase() === n)?.url || '';
+    const pairs = [['full_name', old.name, b.name], ['email', old.email, b.email], ['phone', old.phone, b.phone], ['website', old.url, b.url],
+      ['city', old.location?.city, b.location?.city], ['state', old.location?.region, b.location?.region], ['zip', old.location?.postalCode, b.location?.postalCode],
+      ['address_line1', old.location?.address, b.location?.address], ['linkedin', link(old, 'linkedin'), link(b, 'linkedin')], ['github', link(old, 'github'), link(b, 'github')]];
+    for (const [k, before, now] of pairs) if ((now || '') !== (before || '')) d.personal[k] = now || '';
+    if (b.name !== old.name && b.name) [d.personal.first_name, d.personal.last_name] = [b.name.split(/\s+/)[0], b.name.split(/\s+/).slice(1).join(' ')];
+  }
   for (const el of $app.querySelectorAll('[data-pp]')) {
     if (el.type === 'radio' && !el.checked) continue;
     if (el.dataset.pp === 'name') d.name = el.value.trim() || d.name;
@@ -1035,7 +1104,7 @@ function viewSettings() {
     <div class="sec-title">Sources</div><div class="grid2">${Object.keys(s.jobs.sources).map((k) => chk(`jobs.sources.${k}`, k === 'boards' ? 'Company boards (below)' : jobsLib.SOURCES[k] || k)).join('')}</div>
     <div class="grid3"><div>${inp('jobs.adzunaId', 'Adzuna app id')}</div><div>${inp('jobs.adzunaKey', 'Adzuna key', 'password')}</div><div>${inp('jobs.adzunaCountry', 'Country', 'text', 'us')}</div></div>
     ${inp('jobs.jsearchKey', 'JSearch (RapidAPI) key', 'password')}
-    <label class="f">Your company job boards, one per line as <code>platform:slug</code> (the slug is the name in the company's jobs URL). Platforms: greenhouse, lever, ashby, smartrecruiters, workable, recruitee, bamboohr, breezy, personio, rippling. The built-in list (about 5,800 companies, more found on each fetch) is fetched as well when "Built-in company list" is on.</label>
+    <label class="f">Your company job boards, one per line as <code>platform:slug</code> (the slug is the name in the company's jobs URL). Platforms: greenhouse, lever, ashby, smartrecruiters, workable, recruitee, bamboohr, breezy, personio, rippling. The built-in list (about 6,000 companies, more found on each fetch) is fetched as well when "Built-in company list" is on.</label>
     <textarea class="in mono" data-s="jobs.boards" rows="8">${esc(s.jobs.boards)}</textarea></div>
   <div class="card" id="rolesCard"><h3>Job roles &amp; relevance</h3>
     <div class="dim">Your target roles first: move them with the arrows and give each its relevance %. The % is the job's relevance in the job list (the slider and the chip on each job). Saved with "Save settings".</div>
@@ -1093,9 +1162,15 @@ function afterRender() {
 const actions = {
   nav: (el) => {
     if (S.view === 'apply' && S.wiz.step === 1 && S.wiz.app) readJobForm();
+    if (el.dataset.v === 'jobs') setScope(el.dataset.scope || 'all');
+    if (el.dataset.v === 'apps') S.apps_f.day = el.dataset.day || '';
     go(el.dataset.v);
-    if (el.dataset.v === 'jobs' && !S.jobs.cache) loadJobs().then(render);
+    if (el.dataset.v === 'jobs' && (!S.jobs.cache || !S.jobs.jr)) loadJobs().then(render);
     if (el.dataset.v === 'settings') chrome.storage.local.get('jobsNextRun').then(({ jobsNextRun }) => { S.jobsNextRun = jobsNextRun || 0; render(); });
+  },
+  appsAllDays: () => {
+    S.apps_f.day = '';
+    render();
   },
   menu: () => {
     S.menu = !S.menu;
@@ -1127,7 +1202,9 @@ const actions = {
     render();
   },
   resetFilters: () => {
-    S.jobs.f = { ...DEFAULT_FILTERS };
+    if (S.jobs.scope === 'jobright') S.jobs.fJr = null;
+    else S.jobs.fAll = null;
+    setScope(S.jobs.scope);
     saveFilters();
     render();
   },
@@ -1135,6 +1212,37 @@ const actions = {
     S.jobs.page += Number(el.dataset.d);
     render();
     window.scrollTo(0, 0);
+  },
+  addPageJobs: async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || !/^https?:/.test(tab.url || '')) return toast('Open a job list or a job posting in this window first.', 'err');
+    const r = await jobsLib.addFromTab(tab.id);
+    await loadJobs();
+    render();
+    if (!r.found) return toast('No job postings found on this page. Open a job list (e.g. Jobright, a Workday search) or one posting.', 'err', 7000);
+    toast(`${r.found} job${r.found > 1 ? 's' : ''} on this page · ${r.added} new${r.found > r.remote ? ` · ${r.found - r.remote} not remote (hidden by the Remote filter)` : ''}`, 'ok', 7000);
+  },
+  jobrightStart: async () => {
+    S.jr = { running: true, saved: 0, max: 1000, note: 'Opening Jobright…' };
+    render();
+    try {
+      await send({ type: 'jobright:start', max: 1000 });
+      toast('Started in the Jobright tab. Keep that tab open; you can use other tabs meanwhile.', 'ok', 7000);
+    } catch (err) {
+      S.jr = { running: false, note: err.message };
+      render();
+      throw err;
+    }
+  },
+  jobrightCopy: async () => {
+    const { items } = await jobsLib.getJobright();
+    if (!items.length) return toast('No Jobright jobs saved yet. Press Start first.', 'err');
+    await navigator.clipboard.writeText(items.map((j) => j.applyUrl || j.url).join('\n'));
+    toast(`Copied ${items.length} Jobright job link${items.length === 1 ? '' : 's'}.`, 'ok');
+  },
+  jobrightStop: async () => {
+    await send({ type: 'jobright:stop' });
+    toast('Stopping after the current job…');
   },
   refreshJobs: async () => {
     S.jobs.busy = true;
@@ -1154,7 +1262,7 @@ const actions = {
   },
   jobReport: () => toast((S.jobs.cache.report || []).map((r) => `${r.source}: ${r.count}${r.errors.length ? ` (${r.errors.slice(0, 3).join('; ')})` : ''}`).join('\n'), '', 12000),
   openJob: async (el) => {
-    const j = S.jobs.cache.items.find((x) => x.id === el.dataset.id);
+    const j = findJob(el.dataset.id);
     if (!j) return;
     S.jobs.marks = await jobsLib.mark('viewed', j.id);
     chrome.tabs.create({ url: j.url, active: true });
@@ -1166,7 +1274,7 @@ const actions = {
     render();
   },
   applyJob: async (el) => {
-    const j = S.jobs.cache.items.find((x) => x.id === el.dataset.id);
+    const j = findJob(el.dataset.id);
     if (!j) return;
     S.jobs.marks = await jobsLib.mark('viewed', j.id);
     chrome.tabs.create({ url: j.url, active: true });
@@ -1366,7 +1474,7 @@ const actions = {
   useProfile: (el) => setProfile(el.dataset.id),
   ptab: (el) => {
     try {
-      collectProfile();
+      syncBasics(collectProfile()); // the Resume JSON tab shows the Personal answers just typed
     } catch (err) {
       return toast('Resume JSON: ' + err.message, 'err');
     }
@@ -1435,12 +1543,21 @@ const actions = {
     if (S.active.profileId === S.prof.editId) S.active = await store.setActive({ profileId: S.profiles[0]?.id || '' });
     go('profiles');
   },
-  exportProfile: async () => {
-    const d = JSON.parse(JSON.stringify(collectProfile()));
-    for (const k of store.SECRET_KEYS) delete d.personal[k];
-    delete d.id;
+  // the whole profile (Personal, Education, Other answers, Experience, Preferences), without the job-site password
+  exportProfile: async (el) => {
+    let p;
+    if (el.dataset.id) p = S.profiles.find((x) => x.id === el.dataset.id);
+    else {
+      try {
+        p = syncBasics(JSON.parse(JSON.stringify(collectProfile())));
+      } catch (err) {
+        return toast('Resume JSON: ' + err.message, 'err');
+      }
+    }
+    if (!p) return;
+    const d = exportProfileData(p);
     await download(new TextEncoder().encode(JSON.stringify(d, null, 2)), 'application/json', `${S.settings.downloads.folder || 'AutoBid'}/profiles/${slug(d.name)}.json`);
-    toast('Exported to Downloads (without secrets).', 'ok');
+    toast('Exported to Downloads/' + (S.settings.downloads.folder || 'AutoBid') + '/profiles (everything except the job-site password).', 'ok', 6000);
   },
 
   gotoRoles: () => document.getElementById('rolesCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
@@ -1652,25 +1769,37 @@ chrome.runtime.onMessage.addListener((msg) => {
       if (S.wiz.app?.id === msg.id) S.wiz.app = (await store.getDoc('applications', msg.id)) || S.wiz.app;
       if (S.view !== 'profile' && S.view !== 'settings') render();
     });
+  } else if (msg.type === 'jobright:progress' || msg.type === 'jobright:done') {
+    S.jr = { ...(S.jr || {}), ...msg, running: msg.type === 'jobright:progress' };
+    if (msg.type === 'jobright:done') {
+      S.jr.note = `${msg.stopped ? 'Stopped' : 'Done'}: ${msg.saved} saved, ${msg.marked} marked "Already Applied"${msg.noLink ? `, ${msg.noLink} open on Jobright (no original link)` : ''}.${msg.noLink && msg.fields ? ` Jobright data fields: ${msg.fields.slice(0, 400)}` : msg.noLink ? ' (no job data seen from the page)' : ''}`;
+      loadJobs().then(() => S.view === 'jobs' && render());
+    }
+    if (S.view === 'home') {
+      const box = $app.querySelector('.qa.jr');
+      if (box) box.outerHTML = jobrightAction();
+      else render();
+    }
   } else if (msg.type === 'jobs:progress') {
     S.jobs.progress = msg.text;
     const el = $app.querySelector('.search + .dim');
     if (el && S.view === 'jobs') el.textContent = msg.text;
   } else if (msg.type === 'jobs:changed' && !S.jobs.busy) {
-    loadJobs().then(() => S.view === 'jobs' && render());
+    loadJobs().then(() => (S.view === 'jobs' || S.view === 'home') && render());
   }
 });
 
 // ---------- start ----------
 
 (async () => {
+  S.jr = (await chrome.storage.session.get('jobrightRun').catch(() => ({}))).jobrightRun || null;
   S.settings = await store.getSettings();
   setRoleScores(S.settings.jobs.roles);
   S.session = await store.getSession();
   if (S.session) {
     await loadData();
     if (S.session.mode === 'supabase') store.pull().then(loadData).then(render).catch(() => {});
-    loadJobs();
+    loadJobs().then(() => S.view === 'home' && render());
   }
   render();
 })();

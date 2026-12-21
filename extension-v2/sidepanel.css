@@ -96,6 +96,9 @@ textarea.mono { font: 12px/1.55 Consolas, 'Cascadia Mono', monospace; }
 .welcome b { color: var(--text); font-size: 16px; }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .stat { border-radius: var(--r); padding: 12px 8px; text-align: center; border: 1px solid; }
+button.stat { font: inherit; cursor: pointer; transition: filter .15s, transform .15s; }
+button.stat:hover { filter: brightness(1.25); transform: translateY(-1px); }
+button.stat svg { display: block; margin: 0 auto; }
 .stat .n { font-size: 22px; font-weight: 700; margin: 2px 0; }
 .stat .l { font-size: 11.5px; color: var(--muted); }
 .stat.c1 { background: var(--accentSoft); border-color: rgba(124, 108, 255, .3); color: #a99fff; }
@@ -239,3 +242,7 @@ legend { color: var(--muted); font-size: 12px; padding: 0 6px; }
 .role-row .in { width: 58px; padding: 4px 6px; }
 .role-row .pc { color: #8a8fa6; font-size: 11px; }
 .bar .sp { flex: 1; }
+.qa.c6 { background: linear-gradient(90deg, rgba(16, 185, 129, .12), var(--card)); } .qa.jr { cursor: default; } .qa.c6 .ic { color: #34d399; }
+.qa.jr .grow { min-width: 0; }
+.qa.jr .dim { font-size: 11.5px; margin-top: 2px; }
+.qa.jr .col { display: flex; flex-direction: column; gap: 4px; flex: none; }

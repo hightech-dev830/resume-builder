@@ -696,7 +696,7 @@ def main():
         bank, stats = import_matched_answers_from_backup(path, bank, dry_run=dry)
         print(f"Backup answers available: {stats['backup_answered']}")
         print(f"Filled empty matches:     {stats['filled']}"
-              + (" (dry-run, not saved)" if dry else " → saved to this Supabase"))
+              + (" (dry-run, not saved)" if dry else " → saved to the answer bank"))
         print(f"Skipped (already had answer): {stats['skipped_has_answer']}")
         print(f"No match in backup:      {stats['no_match']}")
         if stats["examples"]:

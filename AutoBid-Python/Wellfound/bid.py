@@ -403,4 +403,6 @@ def wait_for_tabs(ctx, kept, conn):
 
 
 if __name__ == "__main__":
-    main()
+    import activity   # the dashboard shows it as running
+    with activity.running("bid"):
+        main()

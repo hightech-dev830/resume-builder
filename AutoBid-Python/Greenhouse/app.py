@@ -1907,7 +1907,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         self.save_answer()
 
     def save_answer(self, clear=False):
-        """Remember the answer in local cache + refresh the board (no Supabase yet)."""
+        """Remember the answer in local cache + refresh the board (not saved yet)."""
         q = self.selected_q
         if not q or not getattr(self, "e_widget", None):
             return
@@ -1926,7 +1926,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         except Exception as e:
             messagebox.showerror("Not saved", f"The answer could not be cached:\n{e}")
             return
-        # Draft only: no Supabase call and no full reload while typing. Only this row
+        # Draft only: no save and no full reload while typing. Only this row
         # changes; everything is written in one go by "Save answers" or a tab change.
         self.pending_answers[q["key"]] = None if bank_mod._is_empty(answer) else answer
         self._answers_dirty = True
@@ -2009,7 +2009,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
 
     def _refresh_after_answers(self):
         """Edited answers change the Jobs tab's Answers column: recompute it locally
-        (SQLite + the in-memory bank, no Supabase), once per save instead of per keystroke."""
+        (SQLite + the in-memory bank), once per save instead of per keystroke."""
         if not getattr(self, "_answers_dirty", False):
             return
         self._answers_dirty = False

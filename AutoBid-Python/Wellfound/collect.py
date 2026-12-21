@@ -56,5 +56,7 @@ def main():
 if __name__ == "__main__":
     from config import COLLECT_LOCK
     from runlock import RunLock
+    import activity   # the dashboard shows it as running
     with RunLock(COLLECT_LOCK):
-        main()
+        with activity.running("collect"):
+            main()

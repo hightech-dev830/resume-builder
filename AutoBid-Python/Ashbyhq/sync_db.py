@@ -1,30 +1,15 @@
-"""Sync the local job DB (data/ashbyhq.db) with Supabase table autobid_jobs, both ways.
+"""ONE-TIME import (import_supabase.py): job statuses of every profile from the old Supabase
+table autobid_jobs into this bot's tables in the local DB (data/autobid.db).
 
-    python sync_db.py          # both ways: pull jobs changed elsewhere, then push jobs changed here
-    python sync_db.py --pull   # only download (app: "Sync from DB")
-    python sync_db.py --push   # only upload   (app: "Sync to DB")
+    python sync_db.py --pull   # what import_supabase.py runs
 
-Every job is one row in Supabase: the job (title, company, pay, description, ...), its
-application questions and your status (applied, 1Interview, 2Interview, 3Interview, Offer, ...).
+The bots no longer sync with Supabase: the app, Collect and Apply use only the local DB.
+(--push still uploads to Supabase if you ever need it; nothing calls it.)
 
-How changes are matched: each row carries a fingerprint (hash) of its content. Locally,
-jobs.sync_hash is the fingerprint at the last sync, so
-  - remote hash != our sync_hash  -> the job was changed on another computer -> pull it
-  - our content hash != sync_hash -> the job was changed here                -> push it
-  - both changed                  -> keep this computer's job data, and the NEWEST status
-                                     (status_at) from either side
-Not synced into autobid_jobs: description_html, raw Ashby field JSON, last_seen_at.
-Resume PDF paths go to the shared `resumes` table (pdf_path / resume_dir, method='P_Auto_Ashby').
-
-Profiles: every profile has its own status of a job. Column profile_status holds them all:
-  {"_job": {status, note}                      the job's own state (new / ready / not remote)
-   "<profile email>": {status, status_at, note, applied_at}, …}
-and is merged per profile (newest status_at wins), so computers bidding for different
-profiles never overwrite each other. status / note / … (the old columns) = the first
-profile's, for anything that reads them.
-
-Needs supabase/migrations/005_autobid_jobs.sql and 007_autobid_profile_status.sql run once in
-the Supabase SQL editor.
+How changes are matched: each row carries a fingerprint (hash) of its content; jobs.sync_hash
+is the fingerprint at the last sync. Profiles: column profile_status holds every profile's
+status of a job ({"<profile email>": {status, status_at, note, applied_at}, …}), merged per
+profile (newest status_at wins).
 """
 import hashlib
 import json

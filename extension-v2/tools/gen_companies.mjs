@@ -1,7 +1,8 @@
 // Builds extension-v2/data/companies.json: the companies whose job boards the job feed reads
 // ("Built-in company list" in Settings → Jobs → Sources).
 //   - Greenhouse + Ashby: the Python bots' lists (AutoBid-Python/Greenhouse|Ashbyhq/companies.csv)
-//   - every platform: the job-board links in the last 12 "Ask HN: Who is hiring?" threads
+//   - every platform: the job-board links in the last 24 "Ask HN: Who is hiring?" threads
+//   - every platform: the careers pages of the ~880 remote-first companies listed by github.com/remoteintech/remote-jobs
 //
 //     node extension-v2/tools/gen_companies.mjs
 //
@@ -49,13 +50,51 @@ for (const [kind, file, re] of [
 }
 
 // 2. "Ask HN: Who is hiring?" (last 12 months)
-const stories = (await (await fetch('https://hn.algolia.com/api/v1/search_by_date?tags=story,author_whoishiring&hitsPerPage=40')).json())
-  .hits.filter((h) => /who is hiring/i.test(h.title)).slice(0, 12);
+const stories = (await (await fetch('https://hn.algolia.com/api/v1/search_by_date?tags=story,author_whoishiring&hitsPerPage=80')).json())
+  .hits.filter((h) => /who is hiring/i.test(h.title)).slice(0, 24);
 for (const st of stories) {
   const item = await (await fetch(`https://hn.algolia.com/api/v1/items/${st.objectID}`)).json();
   const text = (item.children || []).map((c) => c.text || '').join('\n').replace(/&#x2F;/g, '/').replace(/&amp;/g, '&');
   for (const [kind, re] of BOARD_LINKS) for (const m of text.matchAll(re)) add(kind, m[1]);
   console.log(`${st.title}: ${(item.children || []).length} posts`);
+}
+
+// 3. remote-first companies (github.com/remoteintech/remote-jobs): each one's careers_url, and the
+// job-board links on that careers page (an embedded Greenhouse / Lever / Ashby board, an "Open jobs" link)
+const UA = { 'user-agent': 'Mozilla/5.0 (compatible; BidAssistant company list builder)' };
+const get = async (url, ms = 12000) => {
+  const r = await fetch(url, { headers: UA, redirect: 'follow', signal: AbortSignal.timeout(ms) });
+  return r.ok ? { url: r.url, text: await r.text() } : null;
+};
+async function pool(items, n, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) await fn(items[i++]).catch(() => {}); }));
+}
+const mine = (text) => {
+  let n = 0;
+  for (const [kind, re] of BOARD_LINKS) for (const m of String(text).matchAll(re)) { add(kind, m[1]); n++; }
+  return n;
+};
+try {
+  const tree = (await (await fetch('https://api.github.com/repos/remoteintech/remote-jobs/git/trees/main?recursive=1', { headers: UA })).json()).tree || [];
+  const files = tree.map((x) => x.path).filter((p) => /^src\/companies\/[^/]+\.md$/.test(p));
+  let found = 0;
+  let done = 0;
+  await pool(files, 8, async (path) => {
+    const md = await get(`https://raw.githubusercontent.com/remoteintech/remote-jobs/main/${path}`);
+    const careers = /^careers_url:\s*["']?(\S+?)["']?\s*$/m.exec(md?.text || '')?.[1];
+    if (careers && /^https?:/.test(careers)) {
+      if (mine(careers)) found++;
+      else {
+        const page = await get(careers).catch(() => null);
+        if (page && (mine(page.url) + mine(page.text))) found++;
+      }
+    }
+    if (++done % 100 === 0) console.log(`remoteintech: ${done}/${files.length} companies, ${found} with a job board`);
+  });
+  console.log(`remoteintech: ${files.length} companies, ${found} with a job board`);
+} catch (err) {
+  console.warn('! remoteintech:', err.message);
 }
 
 const data = { generated: new Date().toISOString().slice(0, 10), ...Object.fromEntries(KINDS.map((k) => [k, [...out[k]].sort()])) };

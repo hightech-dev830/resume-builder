@@ -37,9 +37,33 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://*/*", "http://*/*"],
-      "js": ["content/fab.js"],
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "js": [
+        "content/fab.js"
+      ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://jobright.ai/*"
+      ],
+      "js": [
+        "content/jobright-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://jobright.ai/*"
+      ],
+      "js": [
+        "content/jobright.js"
+      ],
+      "run_at": "document_start"
     }
   ],
   "icons": {

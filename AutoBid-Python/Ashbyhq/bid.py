@@ -1284,7 +1284,7 @@ def main():
         notify("AutoBid: not started", f"{provider}: {problem}")
         return
 
-    tried = set()          # jobs this run worked on: only these are saved to Supabase at the end
+    tried = set()          # jobs this run worked on
     with sync_playwright() as pw:
         ctx = open_browser(pw)
         ai = ai_settings.make_ai("resume", ctx, args.ai, args.model) if need_ai else None
@@ -1372,17 +1372,9 @@ def main():
                        "SUM(status='failed') f FROM jobs").fetchone()
     print(f"\nTotal: {row['a'] or 0} applied | {row['n'] or 0} waiting for bot check | "
           f"{row['f'] or 0} failed")
-    # only the jobs tried in this run go to Supabase (their resumes were saved when made);
-    # everything else: 'Sync to DB' / the sync after a collection
-    tried = [j for j in tried if j]
-    if tried:
-        try:
-            import sync_db
-            n = sync_db.push_jobs(conn, tried)
-            print(f"Statuses of the {n} job(s) tried in this run saved to Supabase.")
-        except Exception as e:
-            print(f"! Supabase update skipped: {str(e)[:200]}  (click 'Sync to DB' later)")
 
 
 if __name__ == "__main__":
-    main()
+    import activity   # the dashboard shows it as running
+    with activity.running("bid"):
+        main()

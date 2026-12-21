@@ -4,7 +4,7 @@
   Answers tab   "Prepare selected"  -> the selected questions (Ctrl/Shift-click for several);
                                        with an "Answers for selected" job filter, for those jobs
 
-When the background run finishes, shared answers are saved to Supabase at once (so those
+When the background run finishes, shared answers are saved to the answer bank at once (so those
 questions show as answered) and per-job answers are already stored per job. The editor of an "AI writes" question shows each job's own answer to edit.
 
 The App provides: conn, bank, pending_answers, qlist, tabs, answers_tab, e_perjob (a frame),
@@ -96,8 +96,8 @@ class PrepareAnswersMixin:
             self.update_idletasks()
         finally:
             self.after(400, lambda: setattr(self, "_suppress_tab_flush", False))
-        # The run already saved each batch to Supabase; make sure the (reloaded) bank shows all
-        # of them, and retry the ones Supabase refused.
+        # The run already saved each batch to the answer bank; make sure the (reloaded) bank shows all
+        # of them, and retry the ones not saved.
         shared = res.get("shared") or {}
         unsaved = res.get("unsaved") or {}
         for key, ans in shared.items():
@@ -120,9 +120,9 @@ class PrepareAnswersMixin:
             self.edit_question()
         skipped = res.get("skipped") or []
         left = sum(1 for k in unsaved if k in self.pending_answers)
-        shared_line = (f"✓ {len(shared)} shared answer(s) prepared and saved to Supabase — "
+        shared_line = (f"✓ {len(shared)} shared answer(s) prepared and saved to the answer bank — "
                        "edit them in this list as usual." if not left else
-                       f"! {len(shared)} shared answer(s) prepared; {left} NOT saved (Supabase "
+                       f"! {len(shared)} shared answer(s) prepared; {left} NOT saved ("
                        "error) — they are the blue drafts, press “Save answers” to retry.")
         lines = [shared_line,
                  f"✓ {res.get('per_job', 0)} per-job answer(s) saved for {res.get('jobs', 0)} job(s) — "
@@ -166,7 +166,7 @@ class PrepareAnswersMixin:
             if msg.get("saved"):
                 self.pending_answers.pop(key, None)
             else:
-                self.pending_answers[key] = ans          # Supabase refused: keep as a draft
+                self.pending_answers[key] = ans          # not saved: keep as a draft
             self._update_q_row(by_key[key])
             redraw = redraw or key == sel_key
         if shared:

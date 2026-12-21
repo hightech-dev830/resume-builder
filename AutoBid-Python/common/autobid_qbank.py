@@ -9,11 +9,7 @@
 
 My profile = the ACTIVE profile of the Profiles tab (common/profiles.py, data/profiles.json).
 
-The first time a bot runs, the file is created from the answers and profile that were
-shared in Supabase (tables autobid_questions / autobid_profile), so nothing is lost. After
-that the bot never reads them again.
-
-The function names are the ones the Supabase version had, so the bots did not change.
+The first time a bot runs, the file starts empty. Nothing is read from Supabase.
 """
 from __future__ import annotations
 
@@ -72,24 +68,9 @@ def bank_path(platform=None) -> Path:
 
 
 def _seed(platform):
-    """One time: copy the shared Supabase bank + profile (if reachable) into this bot's file."""
-    data = {"questions": {}, "profile": {}}
-    try:
-        import supabase_db as supa
-        rows = supa.select_all("autobid_questions", {
-            "select": "platform,key,question,type,form,note,choices,asked_in_jobs,answer",
-            "order": "key"})
-        for r in rows or []:
-            if r.get("key"):
-                data["questions"][r["key"]] = {**r, "platform": normalize_platforms(r.get("platform"))}
-        for r in supa.select_all("autobid_profile", {"select": "key,value", "order": "key"}) or []:
-            data["profile"][r["key"]] = "" if r.get("value") is None else str(r["value"])
-        print(f"  {BOT_DIRS[platform]}: copied {len(data['questions'])} questions and "
-              f"{len(data['profile'])} profile fields from the shared Supabase bank into "
-              f"{BOT_DIRS[platform]}/data/{FILE_NAME} (one time; this bot uses only that file now)")
-    except Exception as e:
-        print(f"  {BOT_DIRS[platform]}: new empty answer bank ({str(e)[:120]})")
-    return data
+    """A new, empty answer bank (My profile is in the Profiles tab)."""
+    print(f"  {BOT_DIRS[platform]}: new empty answer bank ({BOT_DIRS[platform]}/data/{FILE_NAME})")
+    return {"questions": {}, "profile": {}}
 
 
 def _read(platform):

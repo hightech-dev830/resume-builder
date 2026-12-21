@@ -21,7 +21,7 @@ Double-click **`AutoBid-Ashbyhq.bat`**, or run `python app.py`.
 
   The **Resume JSON prompt** editor can save either to Resume Builder (shared with the extension and web app) or as a local prompt used only by AutoBid (`AutoBid-Python/resume_prompt.txt`). The JSON output rules are always added after it. Settings are saved in `AutoBid-Python/ai_settings.json` and used by every bot.
 - **Auto-collection** (Run tab): runs at fixed **US Eastern** times while the app is open: **1:00, 4:00, 8:00, 10:00, 12:00, 14:00, 16:00, 18:00, 20:00**. Choose *today's jobs* or *all companies*. If Apply is running, Collect is **queued** and starts when Apply finishes (you are not blocked). The header shows the next Eastern slot (it does not drift when a run finishes).
-- **Collection roadmap** (Collect jobs / Collect today's jobs / auto): **1)** scrape boards from `companies.csv` → **2)** update the Jobs list → **3)** sync Supabase. Jobs tab defaults to **Posted: today**; use **Today's jobs** to jump back to that view.
+- **Collection roadmap** (Collect jobs / Collect today's jobs / auto): **1)** scrape boards from `companies.csv` → **2)** update the Jobs list (the local DB). Jobs tab defaults to **Posted: today**; use **Today's jobs** to jump back to that view.
 
 Only one collection runs at a time (`data/collect.lock`). A second one, from the app, the auto timer or the command line, stops with a message instead of doubling the load. If Ashby answers "429 Too Many Requests", the bot waits and retries that run (it is **not** permanent-skipped). Boards whose newest known job is older than **~4 months** (`STALE_BOARD_DAYS` in `config.py`) are skipped on automatic collects and re-checked about monthly.
 
@@ -55,29 +55,23 @@ python show.py <job-id>              # full description + questions for one job
 
 Run it again at any time. New jobs are added, closed ones are marked `is_active=0`, relevance is only decided once per title, and details are only downloaded for new relevant jobs.
 
-## Database (`data/ashbyhq.db`, SQLite)
+## Database (tables `ashby_jobs`, `ashby_questions`, … in `../data/autobid.db`, SQLite)
+
+All bots share one local DB file; see [the main README](../README.md#one-local-database--the-dashboard). This bot's code names the tables `jobs` and `questions`.
 
 - **jobs**: one row per job. `status` moves through `new` → `ready` (questions collected) → `applied` / `skipped` / `failed`. After applying, you set `1Interview` → `2Interview` → `3Interview` → `Offer` / `Rejected` in the app (Jobs tab → **Status** → **Set status**, for the ticked jobs or the one shown).
 - **questions**: one row per application-form field for each job, with `type` (String, LongText, Boolean, ValueSelect, MultiValueSelect, File, Location, Email, ...), `required`, `options`, and an empty `answer` column for the bid step.
 
-### Jobs in Supabase (`sync_db.py`, **⬇ Sync from DB** / **⬆ Sync to DB** buttons)
+### Old Supabase data
 
-Every job, with its questions and your status, is also stored in Supabase table `autobid_jobs` (run [`supabase/migrations/005_autobid_jobs.sql`](../../supabase/migrations/005_autobid_jobs.sql) once). - **⬇ Sync from DB** (`sync_db.py --pull`): download. Jobs changed in Supabase (for example on another computer) come to this board; nothing is uploaded.
-- **⬆ Sync to DB** (`sync_db.py --push`): upload. Jobs changed on this computer go to Supabase; nothing else is downloaded, but a newer status set on another computer is kept, never overwritten.
-
-Only changed jobs are sent. When both sides changed the same job, the newest status wins.
-
-Both directions also run by themselves (`sync_db.py` without options) after every collection and every bid run, and a status you set in the app is saved to Supabase right away. On a new computer: copy the `.env`, open the app and click **⬇ Sync from DB** to get every job.
-
-Not synced: the resume PDF path (it points into one computer's disk), `description_html` and the raw Ashby field JSON (large and unused).
+Jobs are no longer synced with Supabase. To copy the statuses that were there once, run `python import_supabase.py` in `AutoBid-Python` (it runs `sync_db.py --pull`).
 
 ### Collect / Collect today's jobs
 
 Roadmap every time:
 
 1. **Scrape** company career boards listed in `companies.csv` (stage 1 + stage 2).
-2. **Update** the local job list (`data/ashbyhq.db` → Jobs tab).
-3. **Sync** Supabase (`sync_db.py`).
+2. **Update** the local job list (`../data/autobid.db` → Jobs tab and the dashboard).
 
 `collect.py --today` still lists every board (Ashby lists have no posted date — that is how new jobs are found). It then focuses details on new/missing jobs, prints today's haul, and the app switches the Jobs list to **Posted: today**. If you click Collect while Apply is running, the collect is queued and starts when Apply finishes.
 
@@ -88,18 +82,13 @@ Roadmap every time:
 - `BOARD_WORKERS` / `WORKERS`: how many boards and question requests run in parallel.
 - `APPLY_LIMITS`: per-company application limits, for example `{"ashby": (3, 60)}`.
 
-## Answer bank (Supabase)
+## Answer bank (`data/answer_bank.json`)
 
 Only **required** questions are answered. Optional ones, including the Diversity Survey, are left empty. The one exception is the resume, which is always uploaded.
 
 Most Ashby questions repeat on every job, but each job gives them a different field id. `answers.py` stores each distinct required question once, matched by its text and type. You answer it once, and that answer fills it on every job.
 
-The questions, your answers and your profile are saved in **Supabase** (the same project as Resume Builder), not in a local file, so every computer uses the same answers:
-
-- table `autobid_questions`: one row per question (`key`, shared `answer`; `platform` is a **text array** e.g. `{ashby,greenhouse}` so Ashby and Greenhouse share one bank)
-- table `autobid_profile`: name, email, phone, LinkedIn, GitHub, website, location, resume file
-
-Setup, once: run [`supabase/migrations/004_autobid_answers.sql`](../../supabase/migrations/004_autobid_answers.sql) in Supabase → SQL Editor. The bot reads `SUPABASE_URL` and `SUPABASE_SECRET_KEY` from `resume-builder/.env.local` or `.env`, the same file as the web app. On a new computer, copy that `.env` and you have all your answers.
+The questions and your answers are saved in this bot's own file `data/answer_bank.json`. My profile is the active profile of the Profiles tab (`data/profiles.json`).
 
 An old local `answers.json` is imported automatically on the first start, then renamed to `answers.json.imported`.
 
@@ -110,13 +99,9 @@ python answers.py --import-backup path/to/autobid_questions.json   # fill empty 
 python answers.py --import-backup path/to/export.csv --dry-run     # preview only
 ```
 
-### Import answers from another Supabase (backup file)
+### Import answers from a backup file
 
-If you backed up `autobid_questions` from one Supabase project and point this bot at another (via `.env` / `.env.local`), you can copy over matching answers **without overwriting** anything already filled:
-
-1. Point `SUPABASE_URL` / `SUPABASE_SECRET_KEY` at the **destination** account (this board).
-2. Export `autobid_questions` from the old project (Supabase Table Editor → Download as CSV/JSON, or SQL dump as JSON array).
-3. In the app **Answers** tab click **Import from backup…**, or run the CLI above.
+If you have a backup of `autobid_questions` (for example a CSV / JSON export from the old Supabase project), you can copy matching answers into this bot's bank **without overwriting** anything already filled: in the app **Answers** tab click **Import from backup…**, or run the CLI above.
 
 Matching: same bank `key`, or same question text + type. Only empty answers on this board are updated; answers already set stay as they are.
 

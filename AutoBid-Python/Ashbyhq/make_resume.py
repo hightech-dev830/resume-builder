@@ -125,4 +125,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import activity   # the dashboard shows it as running
+    with activity.running("resume"):
+        main()

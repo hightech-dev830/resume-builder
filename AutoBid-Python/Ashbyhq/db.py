@@ -4,7 +4,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 
-from config import DATA_DIR, DB_PATH
+from config import DATA_DIR, DB_PATH, PLATFORM
 from html_text import html_to_text
 
 # Two-stage scraping:
@@ -83,20 +83,11 @@ def now():
 
 
 def connect():
+    """This bot's tables in the one local DB of all bots (AutoBid-Python/data/autobid.db).
+    The SQL here says "jobs" / "questions"; the connection reads them as {platform}_jobs … ."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    # timeout: wait (instead of failing) while another process - e.g. a collection - writes
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 30000")
-    # Sorts/temporary tables in RAM, not in a file in %TEMP%: when the disk is nearly full
-    # SQLite cannot create that file and fails with "unable to open database file".
-    conn.execute("PRAGMA temp_store = MEMORY")
-    try:
-        # WAL: the app can read while a collection writes (set once, stored in the DB file)
-        conn.execute("PRAGMA journal_mode = WAL")
-    except sqlite3.OperationalError:
-        pass   # another process holds the DB right now; it is set on a later connect
-    conn.execute("PRAGMA foreign_keys = ON")
+    import localdb
+    conn = localdb.connect(PLATFORM)
     conn.executescript(SCHEMA)
     # columns added after the first version of the DB
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)")}
@@ -105,8 +96,8 @@ def connect():
     for col, typ in [("company", "TEXT"), ("dept_path", "TEXT"), ("relevant", "INTEGER"),
                      ("relevance_by", "TEXT"), ("details_at", "TEXT"),
                      ("status_at", "TEXT"),      # when the status was last set (sync: newest wins)
-                     ("sync_hash", "TEXT"),      # fingerprint of the row as last synced with Supabase
-                     ("resume_id", "INTEGER")]:  # public.resumes.id in Supabase
+                     ("sync_hash", "TEXT"),      # fingerprint from the old Supabase sync (no longer used)
+                     ("resume_id", "INTEGER")]:  # resumes.id (the local resumes table)
         if col not in cols:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_relevant ON jobs(relevant, is_active)")
@@ -142,16 +133,16 @@ def job_for_ai(job):
 
 
 def set_resume(conn, job_id, path, ai_provider="", ai_model=""):
-    """Save the local PDF path and upload it to Supabase `resumes` (pdf_path / resume_dir)."""
+    """Save the local PDF path, and the resume in the resumes table (common/resume_cloud.py)."""
     conn.execute("UPDATE jobs SET resume_path=? WHERE id=?", (str(path), job_id))
     conn.commit()
     try:
         import resume_cloud
         rid = resume_cloud.push_one(conn, job_id, ai_provider=ai_provider, ai_model=ai_model)
         if rid:
-            print(f"    resume saved to Supabase resumes.id={rid}")
+            print(f"    resume saved (resumes.id={rid})")
     except Exception as e:
-        print(f"    ! resume path not uploaded to Supabase yet: {str(e)[:160]}")
+        print(f"    ! resume not saved in the resumes table: {str(e)[:160]}")
 
 
 # ---------------------------------------------------------------- stage 1: job list

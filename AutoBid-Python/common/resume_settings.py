@@ -80,29 +80,10 @@ def _file_base(base_resume):
 
 
 def _seed():
-    """First start: this PC's earlier settings (one time), else the built-in defaults."""
+    """First start: the built-in defaults."""
     d = defaults()
     s = {"prompt": d["prompt"], "cover_prompt": d["coverPrompt"], "answer_prompt": DEFAULT_ANSWER_PROMPT,
          "base_resume": d["base"], "template": "kevin", "output_dir": str(DEFAULT_DIR), "file_base": ""}
-    try:   # what the bot used before it had its own settings (Resume Builder, Supabase)
-        import supabase_db as supa
-        keys = ["prompt_resume", "prompt_cover", "base_resume", "default_template",
-                f"local_output_dir_{'win32' if os.name == 'nt' else 'linux'}"]
-        rows = supa.request("GET", "settings", {"select": "key,value", "key": supa.in_list(keys)}) or []
-        old = {r["key"]: (r["value"] or "").strip() for r in rows}
-        if old.get("prompt_resume"):
-            s["prompt"] = old["prompt_resume"]
-        if old.get("prompt_cover"):
-            s["cover_prompt"] = old["prompt_cover"]
-        if old.get("base_resume"):
-            s["base_resume"] = json.loads(old["base_resume"])
-        if old.get("default_template"):
-            s["template"] = old["default_template"]
-        if old.get(keys[-1]):
-            s["output_dir"] = old[keys[-1]]
-        print(f"  {path().name}: copied your earlier Resume Builder resume settings (one time)")
-    except Exception:
-        pass
     try:   # an earlier "local prompt (AutoBid only)" wins over the shared one
         import ai_settings
         if ai_settings.load().get("prompt_source") == "local" and ai_settings.local_prompt():

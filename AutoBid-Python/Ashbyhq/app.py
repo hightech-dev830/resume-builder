@@ -269,7 +269,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         self.ui_q = queue.Queue()      # work from background threads -> main thread
         self.selected_job = None
         self.selected_q = None
-        self.pending_answers = {}   # key -> answer; flushed to Supabase on tab change / Sync to DB
+        self.pending_answers = {}   # key -> answer; flushed to the answer bank on tab change
 
         self._style()
         self._header()
@@ -410,8 +410,6 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         ttk.Checkbutton(bar, text="Hide companies I applied to",
                         variable=self.f_hide_applied_co,
                         command=self.load_jobs).pack(side="left", padx=(8, 0))
-        ttk.Button(bar, text="⬆ Sync to DB", command=self.sync_to_db).pack(side="right")
-        ttk.Button(bar, text="⬇ Sync from DB", command=self.sync_from_db).pack(side="right", padx=(4, 4))
         ttk.Button(bar, text="Fetch", command=self.fetch_missing_details).pack(side="right", padx=4)
         ttk.Button(bar, text="Collect today's jobs", command=self.collect_today).pack(side="right", padx=4)
         ttk.Button(bar, text="⟳ Collect jobs", command=self.collect).pack(side="right")
@@ -495,7 +493,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         self.d_status.pack(side="left", padx=4)
         self.b_status = ttk.Button(stbar, text="Set status", command=self.set_status_selected)
         self.b_status.pack(side="left")
-        st_hint = ttk.Label(stbar, text="ticked jobs, else the one shown · saved to Supabase",
+        st_hint = ttk.Label(stbar, text="ticked jobs, else the one shown · saved in the local DB",
                             style="Stat.TLabel", justify="left")
         st_hint.pack(side="left", padx=6, fill="x", expand=True)
         st_hint.bind("<Configure>", lambda e: st_hint.config(wraplength=max(120, e.width - 4)))
@@ -953,7 +951,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
 
         # Answer box docked at the bottom; the question list above takes the space left over.
         # Edits are drafts in this app only; "Save answers" (or a tab change) writes them all
-        # to Supabase in one request and then refreshes the Jobs board once.
+        # to the answer bank in one write and then refreshes the Jobs board once.
         ed = ttk.LabelFrame(
             right, text="  Answer (draft until “Save answers” or a tab change)  ", padding=8)
         ed.pack(side="bottom", fill="x")
@@ -1271,7 +1269,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         self._show_per_job_answers(q)
 
     def _schedule_answer_save(self, _event=None):
-        """Debounce free-text edits so every keystroke is not a Supabase round-trip."""
+        """Debounce free-text edits so every keystroke is not a save."""
         if self._answer_ignore:
             return
         if self._answer_save_after:
@@ -1287,9 +1285,9 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         self.save_answer(advance=advance)
 
     def save_answer(self, clear=False, advance=True):
-        """Remember the answer in local cache + refresh the Jobs board (no Supabase yet).
+        """Remember the answer in local cache + refresh the Jobs board (not saved yet).
 
-        Pending answers are multi-saved by flush_pending_answers() on tab change / Sync to DB.
+        Pending answers are multi-saved by flush_pending_answers() on tab change.
         advance: when True and 'only unanswered' hides this row, select the next open question.
         """
         q = self.selected_q
@@ -1317,7 +1315,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         except Exception as e:
             messagebox.showerror("Not saved", f"The answer could not be cached:\n{e}")
             return
-        # Draft only: no full board rebuild and no Supabase call per edit. Only this row is
+        # Draft only: no full board rebuild and no save per edit. Only this row is
         # repainted; "Save answers" / a tab change saves all drafts and refreshes the board once.
         self.pending_answers[q["key"]] = None if bank_mod._is_empty(answer) else answer
         self._answers_dirty = True
@@ -1464,7 +1462,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         self.a_info = ttk.Label(auto, text="", style="Stat.TLabel", justify="left")
         self.a_info.grid(row=1, column=0, columnspan=5, sticky="w", pady=(6, 0))
         ttk.Label(auto, text=("Roadmap each run:  1) scrape company boards from companies.csv  →  "
-                              "2) update this Jobs list  →  3) sync Supabase.  "
+                              "2) update this Jobs list (local DB data/autobid.db).  "
                               "If Apply is running, Collect is queued and starts when Apply finishes."),
                   style="Stat.TLabel", wraplength=900, justify="left").grid(
             row=2, column=0, columnspan=5, sticky="w", pady=(4, 0))
@@ -1544,7 +1542,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
             label = "today's jobs" if kind == "today" else "all companies"
             if not auto or not getattr(self, "_auto_busy_logged", False):
                 self.log(f"(collection queued: {label} — starts when the current task finishes; "
-                         f"1 companies.csv → 2 Jobs list → 3 Supabase)\n")
+                         f"1 companies.csv → 2 Jobs list)\n")
             if auto:
                 self._auto_busy_logged = True
             self._show_queue_hint()
@@ -1563,7 +1561,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
         if ok:
             self._mark_auto_slot_covered()
             self.log("Collection roadmap: 1) scrape companies.csv boards → "
-                     "2) update Jobs list → 3) sync Supabase\n")
+                     "2) update Jobs list\n")
         return ok
 
     def _show_queue_hint(self):
@@ -1603,16 +1601,6 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
                                f"Fetching details for {n} job(s)" + (" (auto)" if auto else ""),
                                quiet=auto)
 
-    def sync_from_db(self):
-        """Download: jobs changed in Supabase (e.g. on another computer) come to this board."""
-        self.flush_pending_answers(reason="before Sync from DB")
-        return self.run_script(["sync_db.py", "--pull"], "Sync from DB (Supabase → this computer)")
-
-    def sync_to_db(self):
-        """Upload: pending answers + jobs changed on this computer go to Supabase."""
-        self.flush_pending_answers(reason="Sync to DB")
-        return self.run_script(["sync_db.py", "--push"], "Sync to DB (this computer → Supabase)")
-
     def set_status_selected(self):
         status = self.d_status.get()
         ids = self.selected_ids()
@@ -1625,19 +1613,6 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
             db.set_status(self.conn, jid, status)
         self.log(f"✓ Status \"{status}\": {self._selection_label(ids)}\n")
         self.refresh_all()
-
-        def push():                                    # to Supabase, without freezing the window
-            try:
-                import sync_db
-                conn = db.connect()
-                n = sync_db.push_jobs(conn, ids)
-                conn.close()
-                self.ui_q.put(lambda: self.log(f"  saved to Supabase ({n} job{'s' if n != 1 else ''})\n"))
-            except Exception as e:
-                msg = str(e)[:200]
-                self.ui_q.put(lambda: self.log(f"! Status not saved to Supabase yet ({msg}) - "
-                                               f"click 'Sync to DB' later\n"))
-        threading.Thread(target=push, daemon=True).start()
 
     # ---------------- auto-collection
 
@@ -1706,7 +1681,7 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
                 if self._start_or_queue_collect(kind, auto=True):
                     if not (self.proc and self.proc.poll() is None and self._pending_collect):
                         self.log(f"(auto-collection @ {due.strftime('%H:%M')} ET: {kind}; "
-                                 f"1 companies.csv → 2 Jobs list → 3 Supabase; "
+                                 f"1 companies.csv → 2 Jobs list; "
                                  f"next slot {next_auto_slot(due).strftime('%H:%M')} ET)\n")
             self._auto_info()
         finally:
@@ -2257,9 +2232,6 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
                         self.after(200, self._prepare_finished)
                     if finished_label.startswith("Collecting"):
                         self._log_collect_result()
-                        # Safety net: even if collect.py was killed mid-run ("Stop now"),
-                        # push whatever is already in the local DB to Supabase, then refresh again.
-                        self._sync_after_collect()
                     elif finished_label.startswith("Fetching details"):
                         missing = self.conn.execute(
                             "SELECT COUNT(*) c FROM jobs WHERE is_active=1 AND relevant=1 "
@@ -2270,7 +2242,6 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
                         self.log(f"Details fetch done → {ready} ready to apply"
                                  + (f", {missing} still missing (retry Fetch)\n"
                                     if missing else ".\n"))
-                        self._sync_after_collect()
                     # Apply/resume/etc. just freed the bot: run a queued Collect first, else
                     # start auto-collect if an Eastern slot is due (don't wait for the minute tick).
                     pending = self._pending_collect
@@ -2297,28 +2268,9 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
                 f"✓ Collection roadmap done:\n"
                 f"  1) Scraped company boards (companies.csv) → local DB {db.DB_PATH}\n"
                 f"  2) Jobs list updated: {shown} shown (Posted=today) · "
-                f"{row['n']} first seen today ({row['rel'] or 0} relevant)\n"
-                f"  3) Syncing to Supabase …\n")
+                f"{row['n']} first seen today ({row['rel'] or 0} relevant)\n")
         except Exception as e:
             self.log(f"! Could not summarise the collection: {str(e)[:120]}\n")
-
-    def _sync_after_collect(self):
-        """Push the local job DB to Supabase after every collection (and refresh the board).
-        Runs in a background thread so the window stays usable."""
-        def work():
-            try:
-                import sync_db
-                conn = db.connect()
-                _new, _upd, pushed = sync_db.sync(conn, quiet=True)
-                conn.close()
-                self.ui_q.put(lambda: (
-                    self.log(f"3) Synced to Supabase: {pushed} job(s) uploaded.\n"),
-                    self.refresh_all()))
-            except Exception as e:
-                msg = str(e)[:200]
-                self.ui_q.put(lambda: self.log(
-                    f"! Supabase sync failed ({msg}) - click 'Sync to DB' to retry.\n"))
-        threading.Thread(target=work, daemon=True).start()
 
     def _reopen_false_negatives(self):
         """Move Data Analyst / IT Specialist / Solutions Engineer etc. out of 'not relevant'

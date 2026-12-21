@@ -11,7 +11,7 @@ python _scrape_companies.py
 ## Flow (Ashby-style collect)
 
 1. **Collect** — public API `boards-api.greenhouse.io` for every board in `companies.csv`. Keeps **Remote + US-eligible** jobs, saves **apply links** (`…/jobs/{id}`), relevance-filters titles, then downloads **descriptions + application questions** (`?questions=true` — same fields as the apply form). Syncs new questions into the Greenhouse answer bank. **No MyGreenhouse login / no browser for Collect.**
-2. **Answers / My profile** — fill once in the app (Supabase `platform=greenhouse`).
+2. **Answers / My profile** — fill once in the app (Profiles tab; questions in `data/answer_bank.json`).
 3. **Apply** — opens the scraped **job-boards** URL (`job-boards.greenhouse.io/{company}/jobs/{id}`), not the company careers listing and not MyGreenhouse browse. Two Chromes: Greenhouse (form) + mail (Gmail or Outlook, chosen in **Codes from**). Fills answers, uploads the tailored PDF, submits. If Greenhouse asks for an 8-character email security code, Apply reads it from that mailbox and submits again.
 
 ## Run
@@ -39,7 +39,7 @@ Ashby uses `.browser-profile-ashby`, so both platforms can bid at the same time.
 
 ## Profile fields
 
-Saved in Supabase `autobid_profile` (shared keys with Ashby/Wellfound):
+Saved in the active profile (`data/profiles.json`, Profiles tab):
 
 | Form field | Profile key |
 |---|---|

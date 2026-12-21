@@ -4,7 +4,7 @@ Providers:
     claude_code   "claude -p" (Claude Code, uses your Claude login)   <- recommended
     claude_api    Claude API with your Anthropic key  } same code as Resume Builder / the extension
     openai_api    OpenAI API with your OpenAI key     } (resume_bridge.js ai-complete -> lib/shared/ai.js);
-                  keys from Resume Builder settings (Supabase), tokens + cost saved to ai_usage
+                  keys from this bot's api_keys-<bot>.json
     cursor        "agent -p" (Cursor Agent desktop CLI, pick a model; your Cursor login)
     cursor_auto   "agent -p --model auto" (same CLI, Auto routing - Cursor picks the model)
     chatgpt / claude / deepseek   the chat WEB page in the bot's Chrome window.

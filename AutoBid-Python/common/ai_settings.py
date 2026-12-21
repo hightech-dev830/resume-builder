@@ -159,17 +159,6 @@ def _load_keys():
     if "api_keys" in s:          # an earlier version kept them in ai_settings-<bot>.json
         data = {"api_keys": s.pop("api_keys") or {}, "proxy": s.pop("proxy", "") or ""}
         save(s)
-    else:
-        try:
-            import supabase_db as supa
-            rows = supa.request("GET", "settings", {"select": "key,value", "key": supa.in_list(
-                list(KEY_SETTINGS.values()) + ["claude_proxy", "proxy_enabled"])}) or []
-            saved = {r["key"]: (r["value"] or "").strip() for r in rows}
-            data["api_keys"] = {p: saved.get(k, "") for p, k in KEY_SETTINGS.items()}
-            if saved.get("proxy_enabled") != "0":
-                data["proxy"] = saved.get("claude_proxy", "")
-        except Exception:
-            pass
     _save_keys(data)
     return data
 

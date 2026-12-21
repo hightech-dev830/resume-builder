@@ -258,7 +258,7 @@ def set_answer_local(key, answer, bank):
 
 
 def flush_answers(changes, bank=None):
-    """Multi-save pending answers to Supabase. changes: {key: answer}."""
+    """Multi-save pending answers to the answer bank. changes: {key: answer}."""
     if not changes:
         return bank
     import autobid_qbank as qbank
@@ -280,7 +280,7 @@ def flush_answers(changes, bank=None):
 
 
 def set_answer(key, answer, bank=None):
-    """Save ONE answer in Supabase immediately. Prefer set_answer_local + flush_answers."""
+    """Save ONE answer in the answer bank immediately. Prefer set_answer_local + flush_answers."""
     import autobid_qbank as qbank
     ans = None if _is_empty(answer) else answer
     rows = qbank.patch_answer(key, ans, PLATFORM)
@@ -602,7 +602,7 @@ def main():
         bank, stats = import_matched_answers_from_backup(path, bank, dry_run=dry)
         print(f"Backup answers available: {stats['backup_answered']}")
         print(f"Filled empty matches:     {stats['filled']}"
-              + (" (dry-run, not saved)" if dry else " → saved to this Supabase"))
+              + (" (dry-run, not saved)" if dry else " → saved to the answer bank"))
         print(f"Skipped (already had answer): {stats['skipped_has_answer']}")
         print(f"No match in backup:      {stats['no_match']}")
         if stats["examples"]:

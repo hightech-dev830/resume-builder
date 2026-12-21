@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoBid Dashboard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%237c6cff%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+<script>window.TOKEN = "__TOKEN__"; window.REMOTE = __REMOTE__;</script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">AB</span><b>AutoBid</b><span class="dim">Dashboard</span></div>
+  <nav id="tabs">
+    <button data-tab="overview" class="on">Overview</button>
+    <button data-tab="jobs">Jobs</button>
+    <button data-tab="resumes">Resumes</button>
+    <button data-tab="bots">Bots</button>
+  </nav>
+  <div class="grow"></div>
+  <label class="auto"><input type="checkbox" id="autoRefresh" checked> Auto refresh</label>
+  <button class="icon" id="refresh" title="Refresh">⟳</button>
+  <a id="logout" href="/logout" class="dim" hidden>Sign out</a>
+</header>
+<main id="app"><div class="empty"><span class="spin"></span></div></main>
+<aside id="drawer" hidden><div class="drawer-in"><button class="close" data-act="closeDrawer">✕</button><div id="drawerBody"></div></div></aside>
+<div id="toast"></div>
+</body>
+</html>

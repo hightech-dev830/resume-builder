@@ -78,18 +78,40 @@ export function highestEducation(list) {
   return [...(list || [])].sort((a, b) => rank(a) - rank(b) || String(b.endDate || '').localeCompare(String(a.endDate || '')))[0] || null;
 }
 
-// Keeps the resume header and the form answers in step (name, email, phone, city, links).
+// the resume header fields that mirror a Personal answer
+const LINKS = [['linkedin', 'LinkedIn'], ['github', 'GitHub']];
+const NAME_OF = (pe) => pe.full_name || [pe.first_name, pe.last_name].filter(Boolean).join(' ');
+
+// Keeps the resume header (Resume JSON → basics) in step with the Personal tab, which wins: name, email,
+// phone, address, city, state, links, website; the headline only while it is empty. Empty Personal answers
+// are filled from the resume instead (an imported JSON Resume).
 export function syncBasics(p) {
-  const pe = p.personal || {};
+  const pe = (p.personal ||= {});
   const b = (p.resume.basics ||= {});
-  b.name = b.name || pe.full_name || [pe.first_name, pe.last_name].filter(Boolean).join(' ');
-  b.email = b.email || pe.email || '';
-  b.phone = b.phone || pe.phone || '';
-  b.location = b.location || {};
-  b.location.city = b.location.city || pe.city || '';
-  b.location.region = b.location.region || pe.state || '';
-  if (!(b.profiles || []).length && pe.linkedin) b.profiles = [{ network: 'LinkedIn', url: pe.linkedin }];
+  const set = (obj, k, v) => { if (v) obj[k] = v; };
+  set(b, 'name', NAME_OF(pe));
+  set(b, 'email', pe.email);
+  set(b, 'phone', pe.phone);
+  set(b, 'url', pe.website);
+  if (!b.label && pe.current_title) b.label = pe.current_title;
+  b.location ||= {};
+  set(b.location, 'address', pe.address_line1);
+  set(b.location, 'postalCode', pe.zip);
+  set(b.location, 'city', pe.city);
+  set(b.location, 'region', pe.state);
+  if (/^(united states|usa?|us)$/i.test(pe.country || '')) b.location.countryCode = 'US';
+  b.profiles = Array.isArray(b.profiles) ? b.profiles : [];
+  for (const [k, network] of LINKS) {
+    if (!pe[k]) continue;
+    const row = b.profiles.find((x) => String(x.network || '').toLowerCase() === network.toLowerCase());
+    if (row) row.url = pe[k];
+    else b.profiles.push({ network, url: pe[k] });
+  }
+  // the other way: answers still empty on the Personal tab
   if (!pe.full_name && b.name) pe.full_name = b.name;
+  if (!pe.first_name && b.name) [pe.first_name, pe.last_name] = [b.name.split(/\s+/)[0], b.name.split(/\s+/).slice(1).join(' ')];
+  for (const [k, v] of [['email', b.email], ['phone', b.phone], ['city', b.location.city], ['state', b.location.region], ['website', b.url]]) if (!pe[k] && v) pe[k] = v;
+  for (const [k, network] of LINKS) if (!pe[k]) pe[k] = b.profiles.find((x) => String(x.network || '').toLowerCase() === network.toLowerCase())?.url || '';
   // drop empty school rows; the form answers about education (highest degree, field, school, graduation
   // year, all schools) are taken from the Education list, which is the only place they are entered
   p.resume.education = (p.resume.education || []).filter((e) => e && (e.institution || e.studyType || e.area));
@@ -146,9 +168,52 @@ export function secretsFor(pe = {}) {
   return { password: pe.password || '', ssn_last4: pe.ssn_last4 || '', dob_mm_dd_yyyy: d?.us || '', dob_iso: d?.iso || '' };
 }
 
+// ---------- profile files (Export / Import) ----------
+// One section per editor tab, so the file is easy to read and to fill in by hand:
+//   personal (every form answer, SSN last 4 and date of birth included), education, other_answers,
+//   experience, preferences, and resume_extras (headline, summary, links, skills, languages: the parts
+//   only the Resume JSON tab shows). The job-site password is never written to the file.
+export const PROFILE_FORMAT = 'bid-assistant-profile';
+const NOT_EXPORTED = ['password'];
+// not under "personal" in the file: worked out from the Education list on every save, or (other_info) its own section
+const DERIVED = ['highest_degree', 'degree_name', 'degree_field', 'school', 'graduation_year', 'education_history', 'other_info'];
+
+export function exportProfileData(p) {
+  const pe = p.personal || {};
+  const personal = {};
+  for (const [, fields] of PERSONAL_FIELDS) for (const [k] of fields) if (!NOT_EXPORTED.includes(k)) personal[k] = pe[k] ?? '';
+  for (const [k, v] of Object.entries(pe)) if (!(k in personal) && !NOT_EXPORTED.includes(k) && !DERIVED.includes(k)) personal[k] = v;
+  const { work, education, ...extras } = p.resume || {};
+  return {
+    format: PROFILE_FORMAT,
+    version: 2,
+    name: p.name || '',
+    personal,
+    education: education || [],
+    other_answers: pe.other_info || '',
+    experience: work || [],
+    preferences: { template: 'professional', stackMode: 'adjacent', instructions: '', ...(p.prefs || {}) },
+    resume_extras: extras
+  };
+}
+
+// the file above back into { name, personal, resume, prefs }; older files and bare JSON Resumes pass through
+function fromProfileFile(d) {
+  if (!(d.format === PROFILE_FORMAT || d.experience || d.preferences || d.other_answers != null || d.resume_extras)) return d;
+  const personal = { ...(d.personal || {}) };
+  for (const k of NOT_EXPORTED) delete personal[k]; // a password typed into the file is still not taken
+  if (d.other_answers != null) personal.other_info = d.other_answers;
+  return {
+    name: d.name,
+    personal,
+    resume: { ...(d.resume_extras || d.resume || {}), work: d.experience || d.resume?.work || [], education: d.education || d.resume?.education || [] },
+    prefs: d.preferences || d.prefs || {}
+  };
+}
+
 // Imports a profile from JSON: either a full profile ({ name, personal, resume, prefs }) or a bare JSON Resume.
 export function importProfile(json) {
-  const data = typeof json === 'string' ? JSON.parse(json) : json;
+  const data = fromProfileFile(typeof json === 'string' ? JSON.parse(json) : json);
   const p = emptyProfile();
   if (data.resume || data.personal) {
     Object.assign(p, data, { personal: { ...p.personal, ...(data.personal || {}) }, prefs: { ...p.prefs, ...(data.prefs || {}) } });

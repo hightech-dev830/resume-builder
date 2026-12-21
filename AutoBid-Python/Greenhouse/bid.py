@@ -68,7 +68,7 @@ def reusable_resume(job):
 
 
 def save_resume(conn, ai, job, written):
-    """Render the resume JSON the AI wrote as PDF + Word and save it (local DB + Supabase)."""
+    """Render the resume JSON the AI wrote as PDF + Word and save it (local DB: jobs + resumes table)."""
     started = time.time()
     pdf = render_resume(ai, db.job_for_ai(job), written, source="greenhouse")
     model = (getattr(ai, "last_model", None) or ai.model or "")
@@ -701,4 +701,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    import activity   # the dashboard shows it as running
+    with activity.running("bid"):
+        main()

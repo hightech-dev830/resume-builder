@@ -25,7 +25,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 
 def _sync_answer_bank(conn):
-    """Push newly discovered required questions into the Greenhouse Supabase bank."""
+    """Push newly discovered required questions into the Greenhouse answer bank."""
     try:
         import answers as bank_mod
         bank = bank_mod.load_bank()
@@ -92,5 +92,7 @@ def main():
 if __name__ == "__main__":
     from config import COLLECT_LOCK
     from runlock import RunLock
+    import activity   # the dashboard shows it as running
     with RunLock(COLLECT_LOCK):
-        main()
+        with activity.running("collect"):
+            main()

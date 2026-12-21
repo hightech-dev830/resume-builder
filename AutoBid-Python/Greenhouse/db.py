@@ -4,7 +4,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 
-from config import DATA_DIR, DB_PATH
+from config import DATA_DIR, DB_PATH, PLATFORM
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -71,18 +71,11 @@ def now():
 
 
 def connect():
+    """This bot's tables in the one local DB of all bots (AutoBid-Python/data/autobid.db).
+    The SQL here says "jobs" / "questions"; the connection reads them as {platform}_jobs … ."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 30000")
-    # Sorts/temporary tables in RAM, not in a file in %TEMP%: when the disk is nearly full
-    # SQLite cannot create that file and fails with "unable to open database file".
-    conn.execute("PRAGMA temp_store = MEMORY")
-    try:
-        conn.execute("PRAGMA journal_mode = WAL")
-    except sqlite3.OperationalError:
-        pass
-    conn.execute("PRAGMA foreign_keys = ON")
+    import localdb
+    conn = localdb.connect(PLATFORM)
     conn.executescript(SCHEMA)
     qcols = {r["name"] for r in conn.execute("PRAGMA table_info(questions)")}
     if "prepared" not in qcols:
@@ -203,7 +196,7 @@ def set_status(conn, job_id, status, note=None):
         "WHERE id=?",
         (status, now(), note, status, now(), job_id))
     conn.commit()
-    try:   # keep the Supabase resumes row (bot_status / applied_at) in sync
+    try:   # keep the resumes row (bot_status / applied_at) in sync
         import resume_cloud
         resume_cloud.update_status(conn, job_id)
     except Exception:
@@ -242,9 +235,9 @@ def set_resume(conn, job_id, path, ai_provider="", ai_model=""):
         import resume_cloud
         rid = resume_cloud.push_one(conn, job_id, ai_provider=ai_provider, ai_model=ai_model)
         if rid:
-            print(f"    resume saved to Supabase resumes.id={rid}")
+            print(f"    resume saved (resumes.id={rid})")
     except Exception as e:
-        print(f"    ! resume path not uploaded to Supabase yet: {str(e)[:160]}")
+        print(f"    ! resume not saved in the resumes table: {str(e)[:160]}")
 
 
 def save_answer(conn, qid, answer):

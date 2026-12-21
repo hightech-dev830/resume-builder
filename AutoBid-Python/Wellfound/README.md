@@ -26,7 +26,7 @@ python bid.py --dry-run --jobs-file data/selection.json
 
 ## Profile fields (Picture 5)
 
-Saved in Supabase `autobid_profile` (shared with Ashby for name/email/phone/etc.):
+Saved in the active profile (`data/profiles.json`, Profiles tab):
 
 | Form field | Profile key |
 |---|---|

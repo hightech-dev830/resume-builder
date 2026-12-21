@@ -52,7 +52,7 @@ class App(ProfilesMixin, tk.Tk):
             bank_mod.save_bank(self.bank)
         except Exception as e:
             self.withdraw()
-            messagebox.showerror("Supabase", f"Could not load answer bank:\n{e}")
+            messagebox.showerror("Answer bank", f"Could not load answer bank:\n{e}")
             raise SystemExit(1)
         self.proc = None
         self.proc_label = ""

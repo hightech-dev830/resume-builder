@@ -13,7 +13,7 @@
 import { htmlToText, hostOf } from './util.js';
 import { findTech } from './ats.js';
 
-export const SOURCES = { manual: 'Manual', remotive: 'Remotive', himalayas: 'Himalayas', jobicy: 'Jobicy', remoteok: 'Remote OK', arbeitnow: 'Arbeitnow', adzuna: 'Adzuna', jsearch: 'JSearch', greenhouse: 'Greenhouse board', lever: 'Lever board', ashby: 'Ashby board', smartrecruiters: 'SmartRecruiters board', workable: 'Workable board', recruitee: 'Recruitee board', bamboohr: 'BambooHR board', breezy: 'Breezy board', personio: 'Personio board', rippling: 'Rippling board', companies: 'Built-in company list', boards: 'Your company boards' };
+export const SOURCES = { manual: 'Manual', remotive: 'Remotive', himalayas: 'Himalayas', jobicy: 'Jobicy', remoteok: 'Remote OK', arbeitnow: 'Arbeitnow', adzuna: 'Adzuna', jsearch: 'JSearch', greenhouse: 'Greenhouse board', lever: 'Lever board', ashby: 'Ashby board', smartrecruiters: 'SmartRecruiters board', workable: 'Workable board', recruitee: 'Recruitee board', bamboohr: 'BambooHR board', breezy: 'Breezy board', personio: 'Personio board', rippling: 'Rippling board', companies: 'Built-in company list', boards: 'Your company boards', page: 'Pages you added', jobright: 'Jobright' };
 
 export const CATEGORIES = [
   ['AI / ML', /\b(machine learning|ml|ai|llm|genai|deep learning|nlp|computer vision|data scien|applied scien|research (engineer|scientist)|mlops)\b/i],
@@ -648,4 +648,153 @@ export function countriesOf(location) {
   if (countryMemo.size > 20000) countryMemo.clear();
   countryMemo.set(loc, out);
   return out;
+}
+
+// ---------- "Add jobs from this page" ----------
+// The jobs on the page YOU have open (a Jobright list, a Workday search, a company careers page, one
+// posting): read from that tab only when you press the button, never crawled in the background.
+// Their job-board links also go into the discovered boards, so those companies are fetched from then on.
+
+// a link that is one job posting
+const JOB_LINK = /myworkdayjobs\.com\/.*\/job\/|jobright\.ai\/jobs\/info\/|greenhouse\.io\/.*\/jobs\/\d+|[?&]gh_jid=\d+|jobs\.(eu\.)?lever\.co\/[^/]+\/[0-9a-f-]{20,}|jobs\.ashbyhq\.com\/[^/]+\/[0-9a-f-]{20,}|smartrecruiters\.com\/[^/]+\/\d{6,}|apply\.workable\.com\/[^/]+\/j\/|\.recruitee\.com\/o\/|\.bamboohr\.com\/careers\/\d+|\.breezy\.hr\/p\/|\.jobs\.personio\.[a-z]+\/job\/\d+|ats\.rippling\.com\/[^/]+\/jobs\/|jobvite\.com\/[^/]+\/job\/|taleo\.net\/.*(jobdetail|requisition)|\/(jobs?|careers?|positions?|openings?|vacanc\w*|requisitions?)\/[^?#]*?([0-9]{4,}|[0-9a-f]{8}-[0-9a-f]{4})/i;
+export const isJobLink = (url) => JOB_LINK.test(String(url || '')) && !BLOCKED_SITES.test(String(url || ''));
+
+// runs inside the tab: every job link with the text of its card
+function readJobLinks() {
+  const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+  const out = [];
+  const seen = new Set();
+  for (const a of document.querySelectorAll('a[href]')) {
+    const href = a.href.split('#')[0];
+    if (!/^https?:/.test(href) || seen.has(href)) continue;
+    let card = a;
+    for (let i = 0; i < 6 && card.parentElement; i++) {
+      const up = card.parentElement;
+      if (clean(up.innerText).length > 700 || up.querySelectorAll('a[href]').length > 8) break;
+      card = up;
+    }
+    const pick = (sel) => clean(card.querySelector(sel)?.innerText).slice(0, 140);
+    const own = clean(a.innerText);
+    out.push({
+      href,
+      title: own.length >= 6 && own.length <= 140 ? own : pick('h1, h2, h3, h4, [class*="title" i]'),
+      company: pick('[class*="company" i], [data-automation-id*="company" i]'),
+      location: pick('[class*="location" i], [data-automation-id*="location" i]'),
+      text: clean(card.innerText).slice(0, 700)
+    });
+    seen.add(href);
+  }
+  const h1 = clean(document.querySelector('h1')?.innerText);
+  return { url: location.href, title: document.title, h1, links: out, body: clean(document.body?.innerText).slice(0, 12000) };
+}
+
+const companyFromUrl = (url) => {
+  try {
+    const u = new URL(url);
+    const wd = /^([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$/i.exec(u.hostname);
+    if (wd) return titleCase(wd[1]);
+    const first = u.pathname.split('/').filter(Boolean)[0] || '';
+    if (/(lever\.co|ashbyhq\.com|greenhouse\.io|smartrecruiters\.com|workable\.com|rippling\.com|jobvite\.com)$/i.test(u.hostname) && first) return titleCase(first);
+    const sub = /^([a-z0-9-]+)\.(recruitee\.com|bamboohr\.com|breezy\.hr|jobs\.personio\.\w+)$/i.exec(u.hostname);
+    if (sub) return titleCase(sub[1]);
+    return '';
+  } catch {
+    return '';
+  }
+};
+
+export async function addFromTab(tabId) {
+  const [{ result: page } = {}] = await chrome.scripting.executeScript({ target: { tabId }, func: readJobLinks });
+  if (!page) throw new Error('Could not read this page.');
+  if (BLOCKED_SITES.test(page.url)) throw new Error('LinkedIn, Indeed and iCIMS jobs are not used.');
+  const links = page.links.filter((l) => isJobLink(l.href) && l.title);
+  const raw = links.map((l) => ({
+    id: l.href, url: l.href, title: l.title, company: l.company || companyFromUrl(l.href), location: l.location,
+    modeText: l.text, description: l.text
+  }));
+  // the page itself is one posting (no list of job links on it)
+  if (!raw.length && (isJobLink(page.url) || page.h1)) {
+    raw.push({ id: page.url, url: page.url, title: page.h1 || page.title, company: companyFromUrl(page.url) || String(page.title).split(/[-|–@]/).pop().trim(),
+      modeText: page.body.slice(0, 1500), description: page.body });
+  }
+  const jobs = raw.map((o) => make('page', o)).filter((j) => j.title && !isBlocked(j));
+  // their job boards: fetched with the company lists from now on
+  const found = await discoveredBoards();
+  for (const [kind, slugs] of Object.entries(boardsIn(`${page.url} ${links.map((l) => l.href).join(' ')} ${page.body}`))) {
+    found[kind] = [...new Set([...(found[kind] || []), ...slugs])].slice(-3000);
+  }
+  await chrome.storage.local.set({ discoveredBoards: found }).catch(() => {});
+  const cache = await getCache();
+  const before = cache.items.length;
+  const items = uniqueJobs([...jobs, ...cache.items]).slice(0, MAX_JOBS);
+  await chrome.storage.local.set({ jobs: { ...cache, v: CACHE_V, items } });
+  return { found: jobs.length, added: items.length - before, remote: jobs.filter((j) => j.workMode === 'Remote').length };
+}
+
+// ---------- Jobright (content/jobright.js in your signed-in Jobright tab) ----------
+
+// posted time: "2026-12-18 19:41:35" (UTC) or "5 minutes ago"
+function jobrightTime(j) {
+  const t = Date.parse(String(j.posted || '').replace(' ', 'T') + (j.posted && !/z|[+-]\d\d:?\d\d$/i.test(j.posted) ? 'Z' : ''));
+  if (t) return t;
+  const m = /(\d+)\s*(minute|hour|day|week)s?\s+ago/i.exec(j.postedText || '');
+  return m ? Date.now() - Number(m[1]) * { minute: 6e4, hour: 36e5, day: 864e5, week: 6048e5 }[m[2].toLowerCase()] : Date.now();
+}
+
+// Jobright jobs have their own store (the "Jobright Jobs" board): a job-feed refresh never drops them,
+// and `seen` remembers every id ever saved, so a job you applied to (and so removed) is not saved again.
+const JR_KEY = 'jobrightJobs';
+export const JOBRIGHT_MAX = 5000;
+
+/** { items, seen }; moves Jobright jobs an older version kept in the job feed cache */
+export async function getJobright() {
+  const { [JR_KEY]: saved, jobs: cache } = await chrome.storage.local.get([JR_KEY, 'jobs']);
+  const jr = { items: saved?.items || [], seen: saved?.seen || [] };
+  const old = (cache?.items || []).filter((j) => j.source === 'jobright');
+  if (old.length) {
+    const ids = new Set(jr.items.map((j) => j.id));
+    jr.items = [...jr.items, ...old.filter((j) => !ids.has(j.id))].sort((x, y) => y.postedAt - x.postedAt);
+    jr.seen = [...new Set([...jr.seen, ...old.map((j) => j.id)])];
+    await chrome.storage.local.set({ [JR_KEY]: jr, jobs: { ...cache, items: cache.items.filter((j) => j.source !== 'jobright') } });
+  }
+  return jr;
+}
+
+/** saves jobs read on Jobright; LinkedIn / Indeed / iCIMS ones are left out */
+export async function addJobright(list) {
+  const jobs = (list || []).map((j) => ({ ...make('jobright', {
+    id: j.jobId || j.jobrightUrl || `${j.title}|${j.company}`,
+    url: j.link || j.jobrightUrl, applyUrl: j.link || j.jobrightUrl,
+    title: j.title, company: j.company, location: j.location, remoteText: j.workModel, modeText: j.workModel ? '' : j.summary,
+    description: j.summary, type: j.type, level: j.seniority, postedAt: jobrightTime(j), ...parseSalary(j.salary)
+  }), jobrightUrl: j.jobrightUrl || '', savedAt: Date.now() }))
+    .filter((j) => j.title && !isBlocked(j));
+  if (!jobs.length) return { added: 0 };
+  const jr = await getJobright();
+  const seen = new Set(jr.seen);
+  const fresh = jobs.filter((j) => !seen.has(j.id) && (seen.add(j.id), true));
+  if (!fresh.length) return { added: 0 };
+  const items = [...fresh, ...jr.items].sort((x, y) => y.postedAt - x.postedAt).slice(0, JOBRIGHT_MAX);
+  await chrome.storage.local.set({ [JR_KEY]: { items, seen: [...seen].slice(-20000) } });
+  return { added: fresh.length };
+}
+
+/** ids (without "jobright:") the Jobright tab should skip: every job saved before */
+export const jobrightKnown = async () => (await getJobright()).seen.map((id) => id.replace(/^jobright:/, ''));
+
+/** a job you applied to through Bid Assistant: taken out of the saved list */
+export async function removeJob(id) {
+  if (!id) return false;
+  if (/^jobright:/.test(id)) {
+    const jr = await getJobright();
+    const items = jr.items.filter((j) => j.id !== id);
+    if (items.length === jr.items.length) return false;
+    await chrome.storage.local.set({ [JR_KEY]: { ...jr, items } });
+    return true;
+  }
+  const cache = await getCache();
+  const items = cache.items.filter((j) => j.id !== id);
+  if (items.length === cache.items.length) return false;
+  await chrome.storage.local.set({ jobs: { ...cache, v: CACHE_V, items } });
+  return true;
 }

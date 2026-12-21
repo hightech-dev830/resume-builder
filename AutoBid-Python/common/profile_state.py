@@ -22,7 +22,7 @@ from __future__ import annotations
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS profile_jobs (
     profile     TEXT NOT NULL,     -- profile id (profiles.json), or 'email:<address>' for a
-                                   -- profile known only from another computer (Supabase)
+                                   -- profile known only by its email (old Supabase data)
     job_id      TEXT NOT NULL,
     status      TEXT,
     status_at   TEXT,
@@ -196,7 +196,7 @@ def _owned(row):
 
 
 def put_state(conn, pid, job_id, st):
-    """Set one profile's status of one job (from Supabase). The active profile's goes into
+    """Set one profile's status of one job (the dashboard, the old-data import). The active profile's goes into
     jobs, the others' into profile_jobs."""
     vals = {k: st.get(k) for k in ("status", "status_at", "note", "applied_at")}
     if pid == _meta(conn, "jobs_profile"):

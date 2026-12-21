@@ -8,7 +8,7 @@ calls run() with its own answers + db modules).
                one shared answer each
   --out        result for the app: {"shared": {key: answer}, "per_job": n, "skipped": [...]}
 
-Answers are saved as each AI batch comes back: shared answers to Supabase (the answer bank),
+Answers are saved as each AI batch comes back: shared answers to the answer bank,
 per-job answers in the local job database (questions.prepared, used by Apply instead of
 writing them at submit time). After each save a "@@AB_PREPARED {json}" line tells the app to
 show them in the Answers tab right away; edit them there as usual.
@@ -92,7 +92,7 @@ def collect_targets(conn, db, bank_mod, bank, job_ids, keys):
 
 
 def _ensure_in_bank(conn, bank, keys, platform):
-    """Questions the local jobs ask but Supabase's answer bank does not have yet (the app adds
+    """Questions the local jobs ask but the answer bank does not have yet (the app adds
     them in memory and uploads them later): add them here, so their answers can be saved."""
     have = {q["key"] for q in bank["questions"]}
     for key in keys:
@@ -174,7 +174,7 @@ def run(bank_mod, db, open_ctx, stop_requested, platform):
             bank_mod.flush_answers(got, bank)
         except Exception as e:
             unsaved.update(got)
-            print(f"  ! {len(got)} answer(s) not saved to Supabase ({str(e)[:120]}) - "
+            print(f"  ! {len(got)} answer(s) not saved to the answer bank ({str(e)[:120]}) - "
                   "the app keeps them as drafts")
             _tell_app(shared=got, saved=False)
             return
@@ -183,7 +183,7 @@ def run(bank_mod, db, open_ctx, stop_requested, platform):
                 bank_mod.set_answer_local(k, v, bank)
             except KeyError:
                 pass
-        print(f"  ✓ saved {len(got)} answer(s) to Supabase")
+        print(f"  ✓ saved {len(got)} answer(s) to the answer bank")
         _tell_app(shared=got, saved=True)
 
     def on_job(job_id, got):
@@ -216,7 +216,7 @@ def run(bank_mod, db, open_ctx, stop_requested, platform):
     result.update(shared=out["shared"], unsaved=unsaved, per_job=n,
                   skipped=skipped + out["skipped"])
     Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"\nPrepared {len(out['shared'])} shared answer(s) ({len(out['shared']) - len(unsaved)} saved to Supabase) and "
+    print(f"\nPrepared {len(out['shared'])} shared answer(s) ({len(out['shared']) - len(unsaved)} saved to the answer bank) and "
           f"{n} per-job answer(s) in {time.time() - started:.0f}s; "
           f"{len(result['skipped'])} left for you.")
     for s in result["skipped"][:30]:
