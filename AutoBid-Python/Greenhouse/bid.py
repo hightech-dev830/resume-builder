@@ -41,6 +41,7 @@ from notify import notify
 from resume import (make_cover_letter, render_resume, resume_for_answers, resume_is_current,
                     write_resume_json)
 import ai_settings
+from form_rules import ORANGE, RED, YELLOW, banner, is_ai_check, open_question
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -112,7 +113,8 @@ def answer_questions(ai, job, items, bank, pdf=None, thread=False, resume_data=N
     """Step 2 of a bid, BEFORE the job page opens: ONE AI call (in the resume's chat thread
     when thread=True) answers every collected question that is not a My profile field.
     Returns {("path"|"title", key): (value, multi)} for ai_fill to match to the live form."""
-    todo = [i for i in items if i.get("source") == "AI" and _qget(i["q"], "type") != "File"]
+    todo = [i for i in items if i.get("source") == "AI" and _qget(i["q"], "type") != "File"
+            and not is_ai_check(_qget(i["q"], "title"))]
     if not todo:
         if thread and ai is not None:
             ai.finish_web_chat()     # nothing to ask: close the resume's chat thread
@@ -163,7 +165,8 @@ def fill_gaps(page, conn, ai, job, items, bank, pdf):
     """Right before Submit: required fields still empty on the live form go to the AI again
     (tailored resume.json + questions) and are filled. Returns a problem text or None."""
     fields = [f for f in gf.scan_form(page)
-              if f["required"] and not f["value"] and f["kind"] != "file" and f["label"]]
+              if f["required"] and not f["value"] and f["kind"] != "file" and f["label"]
+              and not is_ai_check(f["label"])]
     if not fields:
         return None
     plan, problems = ask_fields(ai, job, fields, items, bank, pdf)
@@ -175,6 +178,40 @@ def fill_gaps(page, conn, ai, job, items, bank, pdf):
     if left:
         return "no answer: " + "; ".join((problems or [x[:50] for x in left])[:4])
     return None
+
+
+def ai_checks(page):
+    """Labels of questions on the live form that ask whether an AI / bot fills it."""
+    return list(dict.fromkeys(f["label"] for f in gf.scan_form(page) if f["label"] and is_ai_check(f["label"])))
+
+
+def fill_open_questions(page, ai, job, items, bank, pdf):
+    """Before Submit: optional open questions still empty (why this company, your most
+    impactful work, how you measured success, ...) are answered by the AI from the tailored
+    resume, in the same chat. A failure here never blocks the submit. Returns how many."""
+    if ai is None:
+        return 0
+    fields = [f for f in gf.scan_form(page)
+              if not f["required"] and not f["value"] and f["label"]
+              and f["kind"] in ("textarea", "text") and open_question(f["label"], f["kind"])
+              and not is_ai_check(f["label"])]
+    if not fields:
+        return 0
+    print(f"    {len(fields)} optional open question(s) - answering them too: "
+          + "; ".join(f["label"][:40] for f in fields[:5]))
+    try:
+        got, missing = ai_answers.ask(
+            ai, [dict(f, required=True) for f in fields], db.job_for_ai(job), bank=bank, pdf=pdf,
+            site="Greenhouse", known=ai_answers.known_answers(items, lambda it: _qget(it["q"], "title")),
+            thread=True)
+    except Exception as e:
+        print(f"    ! optional questions left empty - AI did not answer: {str(e).splitlines()[0][:150]}")
+        return 0
+    plan = [(fields[n], v, False) for n, v in got.items() if str(v or "").strip()]
+    failed = fill_plan(page, plan)
+    for x in failed:
+        print(f"    ! optional '{x[:40]}' left empty")
+    return len(plan) - len(failed)
 
 
 def _qget(q, key, default=""):
@@ -350,8 +387,13 @@ def _apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_pr
     if answer_error is not None:
         return not_now(f"answers not written: {str(answer_error).splitlines()[0][:200]}")
 
-    def needs_you(why):
-        print(f"    ! {why} — tab left open")
+    page = None
+
+    def needs_you(why, title="not finished - NOT submitted", color=ORANGE):
+        print(f"    ! {' '.join(why.split())} — tab left open")
+        if page is not None and not page.is_closed():
+            banner(page, title, why[:600] + "\nFix it and press Submit yourself - the bot marks it "
+                   "applied when Greenhouse confirms.", color)
         if dry_run:
             return "dry_run"
         db.set_status(conn, job["id"], "needs_you", why[:500])
@@ -389,10 +431,20 @@ def _apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_pr
         problem = swap_files(page, fields, ai, job, pdf)
         if problem:
             return needs_you(problem)
+        # "If you're an LLM / AI / bot ...": never answered by the bot - it is yours (yellow note)
+        checks = ai_checks(page)
+        if checks:
+            return needs_you("the form asks whether an AI fills it: " + " | ".join(c[:80] for c in checks)
+                             + "\nThe other answers are filled in. Answer this question yourself.",
+                             "this form asks whether an AI / bot is filling it - answer that yourself, "
+                             "NOT submitted", YELLOW)
         # 4) Before Submit: a required field still empty goes to the AI again
         problem = fill_gaps(page, conn, ai, job, items, bank, pdf)
         if problem:
-            return needs_you(problem)
+            return needs_you(problem, "questions without an answer - NOT submitted")
+        extra = fill_open_questions(page, ai, job, items, bank, pdf)
+        if extra:
+            print(f"    answered {extra} optional open question(s)")
 
         if dry_run:
             print("    dry-run: filled, not submitting (tab left open)")
@@ -401,11 +453,9 @@ def _apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_pr
         # Submit click alone is NOT success — success = URL changes afterward.
         url_before = page.url or ""
         if not gh.click_submit(page):
-            print("    ! Submit application button not found — tab left open")
-            db.set_status(conn, job["id"], "needs_you", "submit button not found")
-            return "needs_you"
+            return needs_you("Submit application button not found", "NOT submitted", RED)
 
-        outcome = gh.wait_after_submit(page, url_before, timeout_ms=20_000)
+        outcome = gh.wait_after_submit(page, url_before, timeout_ms=60_000)
 
         # Validation left us on the same URL (a field still empty): answer the empties, retry once
         if outcome == "unchanged" and _has_required_field_errors(page):
@@ -418,7 +468,7 @@ def _apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_pr
             page.wait_for_timeout(600)
             url_before = page.url or ""
             if gh.click_submit(page):
-                outcome = gh.wait_after_submit(page, url_before, timeout_ms=20_000)
+                outcome = gh.wait_after_submit(page, url_before, timeout_ms=60_000)
 
         if outcome == "confirmed":
             db.set_status(conn, job["id"], "applied", "url changed after submit")
@@ -436,20 +486,17 @@ def _apply_one(ctx, conn, ai, job, items, dry_run=False, mail_page=None, mail_pr
                 print(f"    ✓ applied (email code + url changed → {page.url})")
                 page.close()
                 return "applied"
-            db.set_status(conn, job["id"], "needs_you", "email security code")
-            print("    ? email security code — finish in Greenhouse Chrome (tab left open)")
-            return "needs_you"
+            return needs_you("email security code: the bot could not enter it - type the code "
+                             "from your mailbox", "email security code needed - NOT submitted")
 
         # Still on the same URL → do not mark applied; keep tab for you
         why = "submit clicked but url did not change"
         if _has_required_field_errors(page):
             why = "submit blocked — required fields still empty"
-        db.set_status(conn, job["id"], "needs_you", why)
-        print(f"    ? {why} — tab left open (still {page.url})")
-        return "needs_you"
+        return needs_you(f"{why} - no confirmation from Greenhouse. If it was submitted, close "
+                         f"the tab", "no confirmation after Submit - please check this tab")
     except Exception as e:
-        print(f"    ! {e} — tab left open")
-        db.set_status(conn, job["id"], "needs_you", str(e)[:300])
+        needs_you(f"bot error: {str(e).splitlines()[0][:300]}", "NOT applied - the bot hit an error", RED)
         # Do not close the page — you finish / inspect in Greenhouse Chrome
         return "needs_you"
 

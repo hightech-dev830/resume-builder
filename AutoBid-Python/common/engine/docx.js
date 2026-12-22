@@ -1,5 +1,5 @@
 // AutoBid-Python's own copy of extension-v2/lib/docx.js (CommonJS), so the bots stand alone.
-// The bot's PDF keeps the LinkedIn link, so this Word copy keeps it too.
+// The bot's PDF shows no links (LinkedIn, GitHub, website), so this Word copy shows none either.
 // Word (.docx) export with real paragraphs, bullets and tab-aligned dates (not embedded HTML),
 // so ATS parsers read it as text. Font, size and accent colour follow the chosen template.
 // The .docx is a ZIP; it is written here without compression (store) to avoid a dependency.
@@ -128,14 +128,13 @@ function resumeBody(r, st) {
   const out = [];
   out.push(para(run(b.name, { b: true, size: st.size + 11 }), { align: 'center', after: 40 }));
   if (b.label) out.push(para(run(b.label, { b: true, size: st.size + 2, color: st.color }), { align: 'center', after: 40 }));
-  const contact = [b.email, b.phone, [b.location?.city, b.location?.region].filter(Boolean).join(', '),
-    ...(b.profiles || []).map((p) => (p.url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))].filter(Boolean).join('  |  ');
+  const contact = [b.email, b.phone, [b.location?.city, b.location?.region].filter(Boolean).join(', ')]
+    .filter(Boolean).join('  |  ');
   if (contact) out.push(para(run(contact, { size: st.size - 0.5 }), { align: 'center', after: 120 }));
 
-  if (b.summary || (b.highlights || []).length) {
+  if (b.summary) {          // the summary only: no highlight lines (their terms are in Skills)
     out.push(heading('Summary', st));
     for (const p of String(b.summary || '').split(/\n\s*\n/).filter(Boolean)) out.push(para(run(p.trim()), { after: 80 }));
-    for (const h of b.highlights || []) out.push(para([run(`${h.name}: `, { b: true }), run(h.value)], { bullet: true, after: 20 }));
   }
   if ((r.skills || []).length) {
     out.push(heading('Skills', st));

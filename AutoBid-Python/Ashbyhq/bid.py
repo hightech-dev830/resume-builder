@@ -118,20 +118,6 @@ _DIAG_JS = r"""() => {
   };
 }"""
 
-# Bottom of the tab (not top): a top bar covers Ashby's reCAPTCHA challenge text
-# ("Select all images with …"), so you cannot solve the bot check.
-_BANNER_JS = r"""([title, text, color]) => {
-  let b = document.getElementById('autobid-banner');
-  if (!b) { b = document.createElement('div'); b.id = 'autobid-banner'; document.body.appendChild(b); }
-  b.style.cssText = `position:fixed;bottom:0;left:0;right:0;z-index:2147483647;padding:10px 16px;
-    max-height:28vh;overflow:auto;background:${color};color:#fff;
-    font:14px/1.4 Segoe UI,Arial,sans-serif;box-shadow:0 -2px 8px #0005;white-space:pre-wrap`;
-  b.textContent = 'AutoBid: ' + title + '\n' + text;
-}"""
-
-
-# ---------------------------------------------------------------- filling
-
 def _labels_for(q, value):
     options = json.loads(q["options"] or "[]")
     by_value = {str(o["value"]): o["label"] for o in options}
@@ -162,24 +148,9 @@ def _click_option(page, q, label):
     return True
 
 
-def _place_words(text):
-    return [w for w in re.split(r"[^a-z0-9]+", str(text).lower()) if w]
-
-
-def place_score(option, wanted):
-    """How well a suggestion ("Rancho Palos Verdes, California, United States") matches the
-    wanted place. The city part must match; state / country add to it. 0 = not this place."""
-    from difflib import SequenceMatcher
-    o_parts = [p.strip().lower() for p in str(option).split(",") if p.strip()]
-    w_parts = [p.strip().lower() for p in str(wanted).split(",") if p.strip()]
-    if not o_parts or not w_parts:
-        return 0.0
-    city = SequenceMatcher(None, o_parts[0], w_parts[0]).ratio()
-    if city < 0.85 and not (len(w_parts) == 1 and w_parts[0] in o_parts):
-        return 0.0                       # another city ("Palos Hills" for "Rancho Palos Verdes")
-    rest_o, rest_w = set(_place_words(" ".join(o_parts[1:]))), set(_place_words(" ".join(w_parts[1:])))
-    extra = len(rest_o & rest_w) / len(rest_w) if rest_w else 0.5
-    return city + extra
+import places  # noqa: E402
+from places import _place_parts, place_score  # noqa: E402
+from form_rules import YELLOW, banner, is_ai_check, open_question  # noqa: E402,F401
 
 
 def _settled_options(page, timeout=8.0):
@@ -202,41 +173,73 @@ def _settled_options(page, timeout=8.0):
     return last or []
 
 
+PLACE_PROFILE = {}      # the active profile (city / county / state / country / ZIP), set per job
+
+
+def _type_query(page, box, query):
+    box.click()
+    box.press("Control+a")
+    box.press("Backspace")
+    page.wait_for_timeout(200)
+    for ch in query:
+        box.type(ch, delay=0)
+        page.wait_for_timeout(90)
+    return _settled_options(page)
+
+
 def fill_location(page, entry, value):
-    """Ashby's location box is a search over a very large place list, not free text: the answer
-    only counts when one suggestion is picked. Type letter by letter like a person, wait until
-    the suggestions settle, click the one that best matches the whole "City, State, Country",
-    and check that Ashby took it. Raises when no suggestion matches."""
+    """Ashby's location box is a search over a place list, not free text: the answer only counts
+    when one suggestion is picked. Some forms list cities ("Phoenix, Arizona, United States"),
+    others only states or only countries ("United States", "US Virgin Islands", ...). So:
+      1. type the city (then more of the address) and take a suggestion for that city in the
+         profile's state / country;
+      2. no such city: type the state, then the country, then the county, and take the
+         suggestion that IS the profile's region (finest first: state before country).
+    A place in another state / country is never picked. Raises when nothing matches."""
     wanted = " ".join(str(value or "").split())
+    info = places.profile_place(wanted, PLACE_PROFILE)
+    if not wanted:
+        wanted = ", ".join(places.title(info[k]) for k in ("city", "state", "country") if info[k])
     if not wanted:
         raise RuntimeError("no location to type")
     box = entry.locator("input[role=combobox]").first
     parts = [p.strip() for p in wanted.split(",") if p.strip()]
-    # what to type: the city, then more of the address when the city alone finds nothing good
-    queries = list(dict.fromkeys([parts[0], ", ".join(parts[:2]), wanted]))
+    full = ", ".join(places.title(p) for p in _place_parts(wanted))
+    city_queries = list(dict.fromkeys([parts[0], ", ".join(parts[:2]), wanted,
+                                       ", ".join(full.split(", ")[:2]), full])) if info["city"] else []
+    region_queries = [places.title(info[k]) for k in ("state", "country", "county") if info[k]]
+    if info["state"] and info["country"]:
+        region_queries.insert(1, f"{places.title(info['state'])}, {places.title(info['country'])}")
+    region_queries = [q for q in dict.fromkeys(region_queries) if q not in city_queries or not info["city"]]
+
+    def best(options, cities_only):
+        scored = []
+        for n, o in enumerate(options):
+            if places.conflict(o, wanted):
+                continue
+            sc = place_score(o, wanted) if info["city"] else 0.0
+            if not cities_only:
+                sc = max(sc, places.region_score(o, info))
+            elif sc < 1.0:
+                sc = 0.0                 # typing the city: only that city counts here
+            scored.append((sc, n, o))
+        scored.sort(reverse=True)
+        return scored[0] if scored and scored[0][0] > 0 else None
+
     seen = []
-    for attempt, query in enumerate(queries):
-        box.click()
-        box.press("Control+a")
-        box.press("Backspace")
-        page.wait_for_timeout(200)
-        for ch in query:
-            box.type(ch, delay=0)
-            page.wait_for_timeout(90)
-        options = _settled_options(page)
-        seen = options
-        scored = sorted(((place_score(o, wanted), n, o) for n, o in enumerate(options)), reverse=True)
-        if not scored or scored[0][0] <= 0:
-            continue
-        _score, n, text = scored[0]
-        page.locator("[role=listbox] [role=option], [role=option]").nth(n).click()
-        page.wait_for_timeout(500)
-        got = box.input_value().strip()
-        if got == text and box.get_attribute("aria-expanded") != "true":
-            return text
-        # not taken (list changed under the click): try the same query once more
-        if attempt == len(queries) - 1:
-            break
+    for query, cities_only in [(q, True) for q in city_queries] + [(q, False) for q in region_queries]:
+        for _try in range(2):            # the list can change under the click: once more
+            options = _type_query(page, box, query)
+            seen = options or seen
+            pick = best(options, cities_only)
+            if not pick:
+                break
+            _score, n, text = pick
+            page.locator("[role=listbox] [role=option], [role=option]").nth(n).click()
+            page.wait_for_timeout(500)
+            got = box.input_value().strip()
+            if got == text and box.get_attribute("aria-expanded") != "true":
+                return text
     box.press("Escape")
     raise RuntimeError(f"no suggestion matches {wanted!r}"
                        + (f" (offered: {'; '.join(seen[:4])})" if seen else " (no suggestions)"))
@@ -380,6 +383,9 @@ def fill_form(page, items):
     problems = []
     for item in items:
         q = item["q"]
+        if is_ai_check(q["title"]):
+            item.update(value=None, missing=True, error=None)
+            continue        # "if you're an AI ..." - left for you (see _prepare)
         if bank_mod._is_empty(item["value"]):
             continue        # no answer yet: fill_gaps() asks the AI again right before Submit
         try:
@@ -396,6 +402,7 @@ def fill_form(page, items):
 
 # ---------------------------------------------------------------- outcome
 
+
 def outcome(page):
     try:
         if detect_captcha(page):
@@ -405,12 +412,57 @@ def outcome(page):
         return {"state": "pending"}   # page navigating
 
 
-def wait_outcome(page, seconds=60):
+# Submit still running: the button shows a spinner / is disabled / aria-busy, or says "Submitting"
+_BUSY_JS = r"""() => {
+  const b = document.querySelector("button[class*='submitButton'], button.ashby-application-form-submit-button");
+  if (!b) return false;
+  return b.disabled || b.getAttribute('aria-busy') === 'true' || /submitting/i.test(b.innerText) ||
+    !!b.querySelector('[class*="spinner" i], [class*="loading" i], [class*="Spinner"], [role="progressbar"]');
+}"""
+
+# Questions the form marks as wrong / missing after Submit (red text under the field,
+# aria-invalid inputs): their titles, so the AI can answer them and Submit runs again.
+_FIELD_ERRORS_JS = r"""() => {
+  const visible = e => e && (e.offsetParent !== null);
+  const out = [];
+  for (const entry of document.querySelectorAll('.ashby-application-form-field-entry, [data-field-path]')) {
+    const err = [...entry.querySelectorAll('[class*="error" i], [role="alert"]')]
+      .some(e => visible(e) && e.innerText.trim());
+    const invalid = entry.querySelector('[aria-invalid="true"]');
+    if (!err && !invalid) continue;
+    const lab = entry.querySelector('label, [class*="question-title" i], legend');
+    const t = (lab ? lab.innerText : '').replace(/\*/g, '').trim();
+    if (t) out.push(t.split('\n')[0].slice(0, 200));
+  }
+  return [...new Set(out)];
+}"""
+
+
+def submit_busy(page):
+    try:
+        return bool(page.evaluate(_BUSY_JS))
+    except Exception:
+        return True                      # navigating: still busy
+
+
+def field_errors(page):
+    try:
+        return page.evaluate(_FIELD_ERRORS_JS) or []
+    except Exception:
+        return []
+
+
+def wait_outcome(page, seconds=60, busy_max=240):
     """After Submit: success, error, or a bot check showed up (Ashby can take a while:
-    resume upload + invisible reCAPTCHA scoring)."""
-    end = time.time() + seconds
-    while time.time() < end:
+    resume upload + invisible reCAPTCHA scoring). While the Submit button still spins,
+    keep waiting (up to `busy_max` s): a slow submit is not a failure."""
+    start = time.time()
+    end = start + seconds
+    while time.time() < end or (time.time() - start < busy_max and submit_busy(page)):
         res = outcome(page)
+        if res["state"] == "error" and submit_busy(page) and time.time() - start < busy_max:
+            page.wait_for_timeout(700)    # still submitting: an old error on the page is not the answer
+            continue
         if res["state"] == "error":
             # give a success message a moment to appear before believing an error
             for _ in range(8):
@@ -422,7 +474,8 @@ def wait_outcome(page, seconds=60):
         if res["state"] != "pending":
             return res
         page.wait_for_timeout(700)
-    return {"state": "pending"}
+    last = outcome(page)                 # the submit just finished: one last look
+    return last if last["state"] in ("success", "captcha") else {"state": "pending"}
 
 
 _TRY_AGAIN = re.compile(r"updating your application|uploading files|try again when (they('| a)re|it'?s) finished", re.I)
@@ -520,17 +573,6 @@ def diagnose(page, job):
         pass
     return " ; ".join(parts)
 
-
-def banner(page, title, text, color="#c62828"):
-    """A red (or orange) bar on top of the tab, so you see at once why it is still open."""
-    try:
-        page.evaluate(_BANNER_JS, [title, text, color])
-        page.bring_to_front()
-    except Exception:
-        pass
-
-
-# ---------------------------------------------------------------- jobs
 
 def selected_companies():
     """Companies picked in the app's Jobs tab (data/app_settings.json); [] = all."""
@@ -761,7 +803,9 @@ def ask_ai(ai, job, pairs, items, bank, pdf, thread=False, resume_data=None):
 
 def ai_answerable(item):
     """A required question the AI answers for this job (every question that is not a
-    My profile field; see answers.ai_writable)."""
+    My profile field; see answers.ai_writable). Never an "if you're an AI / LLM" question."""
+    if is_ai_check(_qv(item["q"], "title", "")):
+        return False
     return bank_mod.ai_writable(item)
 
 
@@ -899,6 +943,49 @@ def fill_gaps(page, conn, ai, job, items, bank, pdf, titles=None):
     return problems
 
 
+def fill_open_questions(page, conn, ai, job, items, bank, pdf):
+    """Before Submit: optional open questions still empty (why this company, your most
+    impactful work, how you measured success, ...) are answered by the AI from the tailored
+    resume, in the same chat. They help the company decide. A failure here never blocks the
+    submit: the question just stays empty. Returns how many were filled."""
+    if ai is None:
+        return 0
+    filled = [_qv(i["q"], "path") for i in items if not bank_mod._is_empty(i.get("value"))]
+    try:
+        live = page.evaluate(_GAPS_JS, filled)
+    except Exception:
+        return 0
+    rows = {r["path"]: r for r in conn.execute("SELECT * FROM questions WHERE job_id=?", (job["id"],))}
+    pairs = []
+    for f in live:
+        if f["required"] or not f["empty"] or not open_question(f["label"], f["kind"]) or is_ai_check(f["label"]):
+            continue
+        q = rows.get(f["path"]) or {"id": None, "path": f["path"], "title": f["label"],
+                                    "type": _LIVE_TYPE.get(f["kind"], "String"), "description": "", "options": "[]"}
+        pairs.append((q, True))
+    if not pairs:
+        return 0
+    print(f"    {len(pairs)} optional open question(s) - answering them too: "
+          + "; ".join(_qv(q, "title", "")[:40] for q, _ in pairs[:5]))
+    try:
+        got, problems = ask_ai(ai, job, pairs, items, bank, pdf, thread=True)
+    except Exception as e:
+        print(f"    ! optional questions left empty - AI did not answer: {str(e).splitlines()[0][:150]}")
+        return 0
+    n_ok = 0
+    for n, (q, _) in enumerate(pairs):
+        if n not in got or bank_mod._is_empty(got[n]):
+            continue
+        try:
+            fill_field(page, q, got[n])
+            n_ok += 1
+        except Exception as e:
+            print(f"    ! optional '{_qv(q, 'title', '')[:40]}' left empty: {str(e).splitlines()[0][:100]}")
+    for p in problems:
+        print(f"    ! optional: {p}")
+    return n_ok
+
+
 def handle_error(conn, job, page, msg):
     """The page shows an error after Submit. Returns (page or None, state):
       company limit  -> job back to 'ready', company blocked for its period, tab closed (nothing to do)
@@ -956,6 +1043,8 @@ def _prepare(ctx, conn, ai, job, items, dry_run, bank=None):
 
     if bank is None:
         bank = bank_mod.load_bank()
+    global PLACE_PROFILE
+    PLACE_PROFILE = dict(bank.get("profile") or {})
     needs_resume = any(i["value"] == bank_mod.TAILORED_PLACEHOLDER for i in items)
     pdf = reusable_resume(job) if needs_resume else _resume_pdf(job, items)
     written = None
@@ -1032,6 +1121,23 @@ def _prepare(ctx, conn, ai, job, items, dry_run, bank=None):
         # not finished, not the job's fault: kept open for you, tried again next run
         db.set_status(conn, job["id"], "needs_you", "fill: " + " | ".join(problems)[:500])
         return page, "incomplete"
+    # "If you're an LLM / AI / bot ..." on the form: never answered by the bot - it is yours
+    try:
+        live_labels = [f["label"] for f in page.evaluate(_GAPS_JS, [])]
+    except Exception:
+        live_labels = []
+    checks = list(dict.fromkeys([t for t in live_labels if is_ai_check(t)]
+                                + [i["q"]["title"] for i in items if is_ai_check(i["q"]["title"])]))
+    if checks:
+        why = "the form asks whether an AI fills it: " + " | ".join(c[:80] for c in checks)
+        print(f"    ! {why} - left for you, NOT submitted (tab kept open)")
+        banner(page, "this form asks whether an AI / bot is filling it - answer that yourself, NOT submitted",
+               "\n".join(checks)[:600] + "\nThe other answers are filled in. Check them, answer this "
+               "question yourself and press Submit.", YELLOW)
+        if dry_run:
+            return page, "dry"
+        db.set_status(conn, job["id"], "needs_you", why[:500])
+        return page, "incomplete"
     # before Submit: every required question still unanswered goes to the AI again
     gaps = fill_gaps(page, conn, ai, job, items, bank, pdf)
     if gaps:
@@ -1050,6 +1156,9 @@ def _prepare(ctx, conn, ai, job, items, dry_run, bank=None):
             db.save_answer(conn, i["q"]["id"], i["value"])
     conn.commit()
     print(f"    filled {len(items)} required fields")
+    extra = fill_open_questions(page, conn, ai, job, items, bank, pdf)
+    if extra:
+        print(f"    answered {extra} optional open question(s)")
 
     if dry_run:
         print("    dry run: not submitted (tab left open)")
@@ -1071,11 +1180,33 @@ def _prepare(ctx, conn, ai, job, items, dry_run, bank=None):
             db.set_status(conn, job["id"], "needs_you", "no answer: " + " | ".join(gaps)[:500])
             return page, "incomplete"
         res = submit(page)
+    # red errors under single questions (no "Missing entry" summary): answer them, Submit again
+    for _round in range(2):
+        if res["state"] in ("success", "captcha"):
+            break
+        bad = field_errors(page)
+        if not bad:
+            break
+        print(f"    the form marks these questions as wrong / missing: {'; '.join(b[:50] for b in bad[:5])}")
+        gaps = fill_gaps(page, conn, ai, job, items, bank, pdf, titles=bad)
+        if gaps:
+            for p in gaps:
+                print(f"    ! {p}")
+            banner(page, "questions without an answer - NOT submitted",
+                   "\n".join(gaps)[:600] + "\nAnswer them and press Submit yourself.",
+                   "#b35900")
+            db.set_status(conn, job["id"], "needs_you", "no answer: " + " | ".join(gaps)[:500])
+            return page, "incomplete"
+        res = submit(page)
     if res["state"] == "success":
-        db.set_status(conn, job["id"], "applied")
-        print("    APPLIED")
-        page.close()
-        return None, "applied"
+        # check once more a moment later: only a confirmation that stays counts
+        page.wait_for_timeout(2000)
+        if outcome(page)["state"] == "success":
+            db.set_status(conn, job["id"], "applied", "Ashby confirmed: application submitted")
+            print("    APPLIED: success - Ashby confirmed the application")
+            page.close()
+            return None, "applied"
+        res = {"state": "pending"}
     if res["state"] == "captcha":
         db.set_status(conn, job["id"], "needs_you", "bot check after submit")
         print("    bot check -> waiting for you (tab kept open)")

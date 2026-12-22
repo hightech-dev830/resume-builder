@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import os
 import re
+
+import places
 from difflib import SequenceMatcher
 
 # ------------------------------------------------------------------ matching
@@ -428,7 +430,12 @@ def _type_and_pick(page, loc, text, free_text_ok):
         if not opts:
             continue
         seen_opts = True
-        i, s = best_match(text, opts)
+        # a place in another state / country never counts, however close the name
+        # ("Arizona, Atlantida, Honduras" for "Arizona, United States")
+        ok = [o for o in opts if not places.conflict(o, text)]
+        i, s = best_match(text, ok)
+        if i >= 0:
+            i = opts.index(ok[i])
         if s >= ACCEPT or (n == len(steps) - 1 and s >= ACCEPT_LAST):
             _click_option(page, i)
             page.wait_for_timeout(250)
@@ -526,6 +533,64 @@ def _fill_group(page, f, values):
     return ok
 
 
+# A place picker (City / Location / "Where are you based?"): the profile's place, typed the
+# same way as the Ashby bot - see pick_place.
+_PLACE_LABEL = re.compile(r"\blocation\b|\bcity\b|where (are you|do you) (based|live|located|reside)|"
+                          r"current(ly)? (located|based|location)", re.I)
+
+
+def pick_place(page, loc, text):
+    """Type the profile's place into a type-ahead and pick the right suggestion:
+      1. the city (then more of "City, State, Country"): only that city, in the profile's
+         state / country ("Arizona, Atlantida, Honduras" is never "Arizona, United States");
+      2. no such city on the list: the state, "State, Country", the country, the county - the
+         suggestion that IS the profile's region (a list of countries -> "United States",
+         never "US Virgin Islands").
+    Returns the picked text, or None (nothing on the lists matched)."""
+    info = places.profile_place(text)
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    if not parts:
+        return None
+    full = ", ".join(places.title(p) for p in places._place_parts(text))
+    city_q = list(dict.fromkeys([parts[0], ", ".join(parts[:2]), text,
+                                 ", ".join(full.split(", ")[:2]), full])) if info["city"] else []
+    region_q = [places.title(info[k]) for k in ("state", "country", "county") if info[k]]
+    if info["state"] and info["country"]:
+        region_q.insert(1, f"{places.title(info['state'])}, {places.title(info['country'])}")
+    region_q = [q for q in dict.fromkeys(region_q) if q not in city_q]
+    for q, cities_only in [(q, True) for q in city_q] + [(q, False) for q in region_q]:
+        try:
+            loc.click(timeout=3000)
+        except Exception:
+            loc.focus()
+        try:
+            loc.fill("")
+        except Exception:
+            pass
+        loc.type(q, delay=40)
+        opts = read_options(page, 1800)
+        best, best_s = -1, 0.0
+        for i, o in enumerate(opts):
+            if places.conflict(o, text):
+                continue
+            sc = places.place_score(o, text) if info["city"] else 0.0
+            if cities_only:
+                sc = sc if sc >= 1.0 else 0.0
+            else:
+                sc = max(sc, places.region_score(o, info))
+            if sc > best_s:
+                best, best_s = i, sc
+        if best >= 0:
+            _click_option(page, best)
+            page.wait_for_timeout(300)
+            return opts[best]
+    try:
+        page.keyboard.press("Escape")
+    except Exception:
+        pass
+    return None
+
+
 def fill_field(page, f, value, multi=False):
     """Answer one live field. Returns True when something was set."""
     values = _as_values(value, multi or f["kind"] == "checkbox")
@@ -539,6 +604,16 @@ def fill_field(page, f, value, multi=False):
             return False
         if f["kind"] == "select":
             return _fill_select(loc, values)
+        if f["kind"] in ("combobox", "text") and _PLACE_LABEL.search(f["label"] or "") \
+                and "," in values[0]:
+            picked = pick_place(page, loc, values[0])
+            if picked:
+                print(f"      ↳ picked place “{picked[:60]}”")
+                return True
+            if f["kind"] == "combobox":
+                print(f"      ! no place on the list matches “{values[0][:60]}” - left empty")
+                return False             # never a wrong place from a drop-down
+            print(f"      ! no place suggestion matches “{values[0][:60]}” - typed as text")
         if f["kind"] == "combobox":
             return _fill_combobox(page, loc, values)
         text = ", ".join(values)

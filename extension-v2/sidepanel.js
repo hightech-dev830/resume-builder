@@ -26,7 +26,7 @@ const STATUS_CHIP = { applied: 'green', interview: 'blue', offer: 'green', rejec
 const ENGINES = { deepseek: 'DeepSeek chat', chatgpt: 'ChatGPT chat', openai: 'OpenAI API' };
 // work mode (Remote), currency (any), sort (latest) and seniority (any) are fixed, with no control for them
 const DEFAULT_JR_FILTERS = () => ({ ...DEFAULT_FILTERS, mode: '', hideAppliedCo: false });
-const DEFAULT_FILTERS = { source: '', type: '', mode: 'Remote', age: '', currency: '', sort: 'latest', platforms: [], seniority: '', categories: [], countries: [], skills: [], relMin: '', relMax: '', from: '', to: '', hideApplied: true, hideAppliedCo: true, hideViewed: false, hideFlagged: true };
+const DEFAULT_FILTERS = { source: '', type: '', mode: 'Remote', age: '', currency: '', sort: 'latest', platforms: [], seniority: '', categories: [], countries: [], skills: [], relMin: '', relMax: '', from: '', to: '', hideApplied: true, hideAppliedCo: true, hideViewed: false, hideFlagged: true, showSkipped: false };
 
 const I = {
   users: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>',
@@ -277,7 +277,7 @@ function postedWindow(f) {
 function jobFilters() {
   const J = S.jobs;
   const f = J.f;
-  const marks = J.marks || { viewed: {}, flagged: {} };
+  const marks = J.marks || { viewed: {}, flagged: {}, skipped: {} };
   // "applied" is per profile: a job one candidate applied to is still open for the others
   const mine = S.apps.filter((a) => a.status === 'applied' && a.profileId === profile()?.id);
   const appliedUrls = new Set(mine.flatMap((a) => [a.url, a.jobId].filter(Boolean)));
@@ -299,6 +299,7 @@ function jobFilters() {
     if (f.hideAppliedCo && appliedCos.has(String(j.company).toLowerCase())) return false;
     if (f.hideViewed && marks.viewed[j.id]) return false;
     if (f.hideFlagged && marks.flagged[j.id]) return false;
+    if (!f.showSkipped && marks.skipped?.[j.id]) return false;    // Skip = gone from the board
     if (q) {
       const hay = J.field === 'title' ? j.title : J.field === 'company' ? j.company : J.field === 'description' ? j.description : `${j.title} ${j.company} ${j.location} ${(j.tech || []).join(' ')} ${j.description}`;
       if (!hay.toLowerCase().includes(q)) return false;
@@ -423,6 +424,7 @@ function viewJobs() {
     <label class="check"><input type="checkbox" data-fc="hideAppliedCo"${f.hideAppliedCo ? ' checked' : ''}>Hide applied companies</label>
     <label class="check"><input type="checkbox" data-fc="hideViewed"${f.hideViewed ? ' checked' : ''}>Hide viewed</label>
     <label class="check"><input type="checkbox" data-fc="hideFlagged"${f.hideFlagged ? ' checked' : ''}>Hide flagged</label>
+    <label class="check"><input type="checkbox" data-fc="showSkipped"${f.showSkipped ? ' checked' : ''}>Show skipped (${Object.keys(S.jobs.marks?.skipped || {}).length})</label>
   </div><div class="foot"><span>Active filters: ${n}</span><a href="#" data-act="resetFilters">Reset filters</a></div></div>` : ''}
   ${page.length ? page.map((j) => jobCard(j, bids.get(j.url) || bids.get(j.id) || 0)).join('') : `<div class="empty">${all.length ? 'No jobs match these filters.' : jr ? 'No Jobright jobs saved yet: press ↻ to save the latest 1000 from your Jobright tab.' : 'Press ↻ to fetch jobs.'}</div>`}
   ${pages > 1 ? `<div class="pager"><span>${items.length.toLocaleString()} jobs</span><span class="row"><button class="btn xs ghost" data-act="page" data-d="-1"${J.page <= 1 ? ' disabled' : ''}>Prev</button>
@@ -430,15 +432,17 @@ function viewJobs() {
 }
 
 function jobCard(j, bidCount) {
-  const marks = S.jobs.marks || { viewed: {}, flagged: {} };
+  const marks = S.jobs.marks || { viewed: {}, flagged: {}, skipped: {} };
+  const skipped = !!marks.skipped?.[j.id];
   const sen = { Senior: 'amber', Staff: 'amber', Principal: 'amber', Lead: 'amber', Junior: 'green', Mid: 'green' }[j.seniority] || '';
   return `<div class="job${marks.viewed[j.id] ? ' viewed' : ''}"><div class="h"><div class="grow" style="min-width:0">
     <div class="title" data-act="openJob" data-id="${esc(j.id)}">${esc(j.title)}</div>
     <div class="co">${esc(j.company)}${j.location ? ` - ${esc(j.location)}` : ''}</div>
     <div class="chips"><span class="chip">${esc(jobsLib.SOURCES[j.source] || j.source)}</span>${j.seniority ? `<span class="chip ${sen}">${esc(j.seniority)}</span>` : ''}<span class="chip blue">${esc(j.workMode)}</span>
-      ${j.platform ? `<span class="chip">${esc(j.platform)}</span>` : ''}<span class="chip${j.rel.pct >= 80 ? ' green' : j.rel.pct >= 50 ? ' amber' : j.rel.pct === 0 ? ' red' : ''}" title="Relevance of the role">${esc(j.rel.label)}</span><span class="chip acc">Match ${j.match}%</span>${marks.flagged[j.id] ? '<span class="chip red">Flagged</span>' : ''}</div></div>
+      ${j.platform ? `<span class="chip">${esc(j.platform)}</span>` : ''}<span class="chip${j.rel.pct >= 80 ? ' green' : j.rel.pct >= 50 ? ' amber' : j.rel.pct === 0 ? ' red' : ''}" title="Relevance of the role">${esc(j.rel.label)}</span><span class="chip acc">Match ${j.match}%</span>${marks.flagged[j.id] ? '<span class="chip red">Flagged</span>' : ''}${skipped ? '<span class="chip">Skipped</span>' : ''}</div></div>
     <div class="acts"><button class="btn sm" data-act="applyJob" data-id="${esc(j.id)}">Apply</button>
-      <button class="icon-btn" style="width:26px;height:26px" data-act="flagJob" data-id="${esc(j.id)}" title="${marks.flagged[j.id] ? 'Unflag' : 'Flag (hide)'}">${I.flag}</button></div></div>
+      <button class="icon-btn" style="width:26px;height:26px" data-act="flagJob" data-id="${esc(j.id)}" title="${marks.flagged[j.id] ? 'Unflag' : 'Flag (hide)'}">${I.flag}</button>
+      <button class="btn ghost sm skip" data-act="skipJob" data-id="${esc(j.id)}" title="${skipped ? 'Show this job in the list again' : 'Hide this job from the list for good'}">${skipped ? 'Unskip' : 'Skip'}</button></div></div>
     <div class="meta"><span>${salaryText(j) || 'Salary not posted'} · ${bidCount} bid${bidCount === 1 ? '' : 's'}</span><span>${new Date(j.postedAt).toLocaleDateString()}</span></div></div>`;
 }
 
@@ -1266,6 +1270,11 @@ const actions = {
     if (!j) return;
     S.jobs.marks = await jobsLib.mark('viewed', j.id);
     chrome.tabs.create({ url: j.url, active: true });
+    render();
+  },
+  skipJob: async (el) => {
+    const id = el.dataset.id;
+    S.jobs.marks = await jobsLib.mark('skipped', id, !S.jobs.marks?.skipped?.[id]);
     render();
   },
   flagJob: async (el) => {

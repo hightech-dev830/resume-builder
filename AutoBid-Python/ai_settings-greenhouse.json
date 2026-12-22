@@ -1,7 +1,7 @@
 {
   "resume": {
-    "provider": "claude_code",
-    "model": "claude-haiku-5-5"
+    "provider": "deepseek",
+    "model": ""
   },
   "relevance": {
     "provider": "deepseek",

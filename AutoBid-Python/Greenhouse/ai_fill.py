@@ -15,6 +15,7 @@ import ai_answers as shared
 import answers as bank_mod
 import db
 import gh_fill as gf
+from form_rules import is_ai_check
 
 MAX_OPTIONS = shared.MAX_OPTIONS   # options read per dropdown (x3)
 
@@ -139,6 +140,8 @@ def answer_empty_fields_ai(page, conn, ai, job, items, bank, basics_fn, fill_pla
     for f in fields:
         if f["kind"] == "file" or not f["label"]:
             continue
+        if is_ai_check(f["label"]):
+            continue        # "If you're an LLM ..." - never answered by the bot (bid.py hands it to you)
         if f["value"]:
             # filled by MyGreenhouse / Chrome autofill: keep it, unless it is a My profile
             # field that now says something else (you changed My profile)

@@ -593,9 +593,10 @@ export async function refresh(settings, onProgress) {
 }
 
 // viewed / flagged marks
+// skipped: jobs you do not want to see again in the job boards (Browse Jobs and Jobright Jobs)
 export async function getMarks() {
   const { jobMarks } = await chrome.storage.local.get('jobMarks');
-  return jobMarks || { viewed: {}, flagged: {} };
+  return { viewed: {}, flagged: {}, skipped: {}, ...(jobMarks || {}) };
 }
 export async function mark(kind, id, on = true) {
   const m = await getMarks();

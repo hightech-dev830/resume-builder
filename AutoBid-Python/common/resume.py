@@ -20,7 +20,7 @@ import resume_settings as rs
 from web_ai import API
 
 FALLBACK_DIR = rs.DEFAULT_DIR
-REQUIRED = ["label", "summary", "highlights", "skills", "work", "keywords_matched"]
+REQUIRED = ["label", "summary", "skills", "work", "keywords_matched"]
 
 _settings_cache = None
 _node = rs._node

@@ -196,6 +196,8 @@ def value(profile, key):
     if key in ("preferred_name", "name"):
         full = name or f"{p.get('first_name') or ''} {p.get('last_name') or ''}".strip()
         return full
+    if key == "location":          # built from City / State / Country when the line is empty
+        return ", ".join(x for x in (str(p.get(k) or "").strip() for k in ("city", "state", "country")) if x)
     if key == "city" and p.get("location"):
         return str(p["location"]).split(",")[0].strip()
     if key == "salary":

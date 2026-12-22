@@ -81,6 +81,8 @@ TEXT_TYPES = {"String", "LongText"}
 def profile_key(q):
     if q["path"] in PROFILE_BY_PATH:
         return PROFILE_BY_PATH[q["path"]]
+    if q["type"] == "Location":       # a place picker: always the profile's own location
+        return "location"
     if q["type"] in ("String", "Email", "Phone"):
         title = q["title"].strip().lower().rstrip("?:*").strip()
         for pattern, key in PROFILE_BY_TITLE:
@@ -505,10 +507,13 @@ def to_form_value(q, answer):
     ftype = q["type"]
     options = json.loads(q["options"] or "[]")
 
+    def norm(x):            # "Pre-seed/seed-stage startup " = "pre-seed / seed-stage startup"
+        return " ".join(re.sub(r"\s*([/,&()-])\s*", r" \1 ", str(x)).lower().split()).rstrip(".")
+
     def match_option(a):
-        a_norm = str(a).strip().lower()
+        a_norm = norm(a)
         for o in options:
-            if a_norm in (str(o["label"]).lower(), str(o["value"]).lower()):
+            if a_norm in (norm(o["label"]), norm(o["value"])):
                 return o["value"]
         return None
 

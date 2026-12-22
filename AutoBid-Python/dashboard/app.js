@@ -15,7 +15,7 @@ const fmt = (n) => Number(n || 0).toLocaleString();
 const when = (t) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const day = (t) => (t ? new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '');
 const opt = (v, l, cur) => `<option value="${esc(v)}"${String(v) === String(cur) ? ' selected' : ''}>${esc(l)}</option>`;
-const STATUS_NAME = { new: 'New', ready: 'Ready', needs_you: 'Needs you', applied: 'Applied', failed: 'Failed', skipped: 'Skipped', needs_attention: 'Needs you', preparing: 'Preparing', generated: 'Generated' };
+const STATUS_NAME = { new: 'New', ready: 'Ready', needs_you: 'Needs you', applied: 'Success', failed: 'Failed', skipped: 'Skipped', needs_attention: 'Needs you', preparing: 'Preparing', generated: 'Generated' };
 const st = (s) => `<span class="st ${esc(s)}">${esc(STATUS_NAME[s] || s || '—')}</span>`;
 const botName = (p) => S.meta?.platforms.find((x) => x.key === p)?.name || p;
 

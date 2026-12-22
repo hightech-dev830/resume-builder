@@ -44,8 +44,8 @@ function contactItems(b, opts) {
     if (k === 'email' && b.email) items.push(`<a href="mailto:${esc(b.email)}">${esc(b.email)}</a>`);
     if (k === 'phone' && b.phone) items.push(esc(b.phone));
     if (k === 'location' && locStr) items.push(esc(locStr));
-    if (k === 'profiles') {
-      for (const p of b.profiles || []) {
+    if (k === 'profiles') {          // always empty: see resumeProfiles
+      for (const p of resumeProfiles(b)) {
         const url = p.url || profileUrl(p);
         const text = opts.contactStacked
           ? p.network || 'Profile'
@@ -53,9 +53,14 @@ function contactItems(b, opts) {
         items.push(`<a href="${esc(url)}">${esc(text)}</a>`);
       }
     }
-    if (k === 'url' && b.url) items.push(`<a href="${esc(b.url)}">${esc(b.url.replace(/^https?:\/\//, ''))}</a>`);
   }
   return items;
+}
+
+// The bots' resumes show no links in the header (LinkedIn, GitHub, website): those are only
+// for filling application questions.
+function resumeProfiles() {
+  return [];
 }
 
 function profileUrl(p) {
@@ -83,11 +88,9 @@ function renderHeader(r, opts) {
 
 function renderProfile(r, opts) {
   const b = r.basics || {};
-  if (!b.summary && !(b.highlights || []).length) return '';
-  const hl = opts.showHighlights !== false && (b.highlights || []).length
-    ? `<ul class="hl">${b.highlights.map((h) => `<li><b>${esc(h.name)}:</b> ${esc(h.value)}</li>`).join('')}</ul>`
-    : '';
-  return section('profile', opts.titles.profile, `<div class="summary">${paragraphs(b.summary)}</div>${hl}`);
+  // the summary only: no highlight lines under it (their terms are in Skills, ai.js mergeTailored)
+  if (!b.summary) return '';
+  return section('profile', opts.titles.profile, `<div class="summary">${paragraphs(b.summary)}</div>`);
 }
 
 function renderWork(r, opts) {

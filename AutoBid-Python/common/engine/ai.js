@@ -48,7 +48,7 @@ function proxiedFetch(rawProxy) {
 
 const DEFAULT_RESUME_PROMPT = `You are a senior technical recruiter and resume writer. Rebuild the candidate's resume around THIS job description so a hiring manager for this exact role sees a direct match on the first read.
 
-The base profile is the factual skeleton: names of employers, employment dates, locations, education and contact details stay exactly as given. Everything else (headline, summary, competencies, skills, job titles within reason, job descriptions and every bullet) is rewritten for this job. Do not copy the base bullets; write fresh content for this role.
+The base profile is the factual skeleton: names of employers, employment dates, locations, education and contact details stay exactly as given. Everything else (headline, summary, skills, job titles within reason, job descriptions and every bullet) is rewritten for this job. Do not copy the base bullets; write fresh content for this role.
 
 1. Read the JD first. Identify the must-have languages, frameworks, databases, cloud and DevOps tools, architecture patterns, domain, seniority and the main responsibilities. Weight the requirements by how prominently the JD states them.
 
@@ -56,9 +56,9 @@ The base profile is the factual skeleton: names of employers, employment dates, 
 
 3. Summary: 3-4 sentences. Open with total years of experience (count from the earliest start date) and the JD's core stack. Then the kind of systems built that match this role's domain and scale, then one sentence on how the candidate works (ownership, collaboration, quality) in the JD's language. Optional short second paragraph only if it adds a distinct point.
 
-4. Core competencies: 4 lines (label + comma-separated details) that mirror the JD's requirement groups, in the JD's priority order.
+4. No core-competency lines or highlight bullets under the summary. Their content goes into Skills.
 
-5. Skills: group names and order should follow the JD. Put every JD-required technology first in its group. Keep useful breadth, but drop items that only add noise for this role.
+5. Skills (the one place for competencies): 5-8 groups whose names and order follow the JD's requirement groups (e.g. "Backend & APIs", "Cloud & Infrastructure", "Security & Quality"). Each group lists 5-10 concrete, recognizable terms: languages, frameworks, databases, cloud and DevOps tools, protocols, standards and named practices (e.g. "RBAC", "Event-Driven Architecture", "Code Review"), never sentences. Put every JD-required technology first in its group, using the JD's exact spelling. Keep useful breadth, drop noise, and never repeat a term in two groups.
 
 6. Experience (most important):
    - Spread the JD's required skills across the jobs realistically. The two most recent jobs carry most of the JD's stack and responsibilities; older jobs show the foundations and earlier versions of the same skills.
@@ -91,23 +91,13 @@ const DEFAULT_COVER_PROMPT = `Write a short, simple and realistic cover letter f
 const TAILOR_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['label', 'summary', 'highlights', 'skills', 'work', 'keywords_matched'],
+  required: ['label', 'summary', 'skills', 'work', 'keywords_matched'],
   properties: {
     label: { type: 'string', description: 'Headline / target role title shown under the name' },
     summary: { type: 'string', description: 'Profile summary; separate paragraphs with a blank line' },
-    highlights: {
-      type: 'array',
-      description: 'Core-competency lines shown in the profile section',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['name', 'value'],
-        properties: { name: { type: 'string' }, value: { type: 'string' } }
-      }
-    },
     skills: {
       type: 'array',
-      description: 'Skill groups, most relevant to the job first',
+      description: 'Skill groups (5-8, the only competencies section), most relevant to the job first; 5-10 concrete terms each, no sentences, no term in two groups',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -293,7 +283,8 @@ const TAILOR_OUTPUT_RULES = `
 
 ---
 Output format (the app fills the resume from this; it does not change the instructions above):
-- Return one JSON object in the given schema: label (headline), summary, highlights (core competencies), skills (groups), work, keywords_matched.
+- Return one JSON object in the given schema: label (headline), summary, skills (groups), work, keywords_matched.
+- No core-competency / highlight lines: the resume has no such section. Put that content into the skill groups instead (5-8 groups, 5-10 concrete terms each, no sentences, no term in two groups).
 - work: one entry per job in <base_profile> (same order and count, "index" = its 0-based position). Write every job fully (company name, position, context, location, dates, description, bullets) as the instructions above say.
 - Fixed: the SECOND job's company name (work[1].name in <base_profile>) stays exactly as given. The candidate's name, contact details and education also stay as in <base_profile>.
 - Everything else follows the instructions above; they are the most important part of this request.`;
@@ -321,8 +312,17 @@ function mergeTailored(base, t) {
   const resume = JSON.parse(JSON.stringify(base));
   resume.basics.label = t.label || resume.basics.label;
   resume.basics.summary = t.summary || resume.basics.summary;
-  if (Array.isArray(t.highlights) && t.highlights.length) resume.basics.highlights = t.highlights;
   if (Array.isArray(t.skills) && t.skills.length) resume.skills = t.skills;
+  else if (t.technicalskills && typeof t.technicalskills === 'object' && !Array.isArray(t.technicalskills)) {
+    // some saved prompts ask for { "Category": "a, b, c" } instead of skill groups
+    resume.skills = Object.entries(t.technicalskills).map(([name, v]) => ({
+      name, keywords: (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter(Boolean)
+    })).filter((g) => g.keywords.length);
+  }
+  // No highlight lines under the summary: an AI answer (or base resume) that still has them
+  // gives their terms to the skill groups instead.
+  resume.skills = mergeHighlightsIntoSkills(resume.skills || [], t.highlights || []);
+  delete resume.basics.highlights;
   for (const w of t.work || []) {
     const job = resume.work[w.index];
     if (!job) continue;
@@ -336,6 +336,26 @@ function mergeTailored(base, t) {
     if (Array.isArray(w.highlights) && w.highlights.length) job.highlights = w.highlights;
   }
   return resume;
+}
+
+function mergeHighlightsIntoSkills(skills, highlights) {
+  const groups = skills.filter((g) => g && typeof g === 'object')
+    .map((g) => ({ ...g, keywords: [...(g.keywords || [])] }));
+  const key = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9+#.]+/g, ' ').trim();
+  const have = new Set(groups.flatMap((g) => g.keywords.map(key)));
+  for (const h of Array.isArray(highlights) ? highlights : []) {
+    if (!h || typeof h !== 'object') continue;
+    // only short terms: "RBAC", "Kubernetes", not "changes that remain safe to operate"
+    const terms = String(h.value || '').split(/[,;]/).map((x) => x.trim().replace(/\.$/, ''))
+      .filter((x) => x && x.split(/\s+/).length <= 4 && !have.has(key(x)));
+    if (!terms.length) continue;
+    const g = groups.find((x) => key(x.name) === key(h.name));
+    if (g) g.keywords.push(...terms);
+    else if (groups.length < 8) groups.push({ name: String(h.name || 'Other'), keywords: terms });
+    else continue;
+    terms.forEach((x) => have.add(key(x)));
+  }
+  return groups;
 }
 
 async function generateCoverLetter({ cfg, prompt, resume, job, instructions }) {

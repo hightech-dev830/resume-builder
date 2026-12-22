@@ -113,7 +113,14 @@ ANSWER_ALL = (
     "agreement with a former employer, previously applied here -> No; counts and sizes "
     "(users, team size, budget, years) -> a realistic number that fits the resume; "
     "pronouns -> from the name / profile, or the decline option when there is one. "
-    "Work authorization and sponsorship always come from the profile."
+    "Work authorization and sponsorship always come from the profile. "
+    "Open questions (why this company and why now, your most impactful work, your specific "
+    "contribution, how you knew it worked, what success looked like): answer from the REAL "
+    "projects in the resume - name the project, what you yourself did, and the result with the "
+    "resume's numbers - and tie it to this job and company. First person, specific, no "
+    "buzzwords. Asked whether you have used this company's product and the resume does not "
+    "show it: say so honestly, then name the closest related work you have done and what you "
+    "would build with it - never invent experience with it."
 )
 
 

@@ -1909,13 +1909,14 @@ class App(ProfilesMixin, PrepareAnswersMixin, tk.Tk):
             return
         t = line.strip()
         # success
-        if t == "APPLIED" or t.startswith("APPLIED:") or t.startswith("APPLIED (by you)"):
+        if (t == "APPLIED" or t.startswith(("APPLIED:", "APPLIED (by you)", "SUCCESS"))):
             self.run_stats["ok"] += 1
         # need you (bot check / unclear / spam retry left open)
         elif ("bot check -> waiting for you" in t
               or "tab kept open for you" in t        # questions without an answer / fields not filled
               or t.startswith("UNCLEAR")
               or t.startswith("NOT SUBMITTED")
+              or "NOT submitted (tab kept open)" in t   # an "if you're an AI" question, left for you
               or "needs_you" in t.lower() and "stays" in t):
             self.run_stats["need"] += 1
         # failed (form/page error) — not company-limit (job goes back to ready)
