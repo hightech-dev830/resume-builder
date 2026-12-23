@@ -48,7 +48,7 @@ function proxiedFetch(rawProxy) {
 
 const DEFAULT_RESUME_PROMPT = `You are a senior technical recruiter and resume writer. Rebuild the candidate's resume around THIS job description so a hiring manager for this exact role sees a direct match on the first read.
 
-The base profile is the factual skeleton: names of employers, employment dates, locations, education and contact details stay exactly as given. Everything else (headline, summary, skills, job titles within reason, job descriptions and every bullet) is rewritten for this job. Do not copy the base bullets; write fresh content for this role.
+The base profile is the factual skeleton: employment dates, education and contact details stay as given. Everything else (headline, summary, skills, company names, job titles within reason, job descriptions and every bullet) is rewritten for this job. Do not copy the base bullets; write fresh content for this role.
 
 1. Read the JD first. Identify the must-have languages, frameworks, databases, cloud and DevOps tools, architecture patterns, domain, seniority and the main responsibilities. Weight the requirements by how prominently the JD states them.
 
@@ -86,8 +86,8 @@ const DEFAULT_COVER_PROMPT = `Write a short, simple and realistic cover letter f
 
 // ---------------- structured output schema ----------------
 
-// The model rewrites the resume content as the Settings prompt says, company names included.
-// Fixed: the second job's company (LOCKED_COMPANY_INDEXES), the name, contact details and education.
+// The model writes the resume content as the Settings prompt says, company names included:
+// nothing about employers is fixed here, the prompt decides.
 const TAILOR_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -107,14 +107,14 @@ const TAILOR_SCHEMA = {
     },
     work: {
       type: 'array',
-      description: 'One entry per base-profile job (same order, same count). Every field is written as the instructions say; the company name of work[1] (the second job) must stay exactly as in the base profile.',
+      description: 'One entry per base-profile job (same order, same count). Every field, company name included, is written as the instructions say.',
       items: {
         type: 'object',
         additionalProperties: false,
         required: ['index', 'name', 'position', 'context', 'location', 'startDate', 'endDate', 'description', 'highlights'],
         properties: {
           index: { type: 'integer', description: '0-based index of the job in the base profile' },
-          name: { type: 'string', description: 'Company name (for index 1, exactly the base profile company name)' },
+          name: { type: 'string', description: 'Company name, as the instructions say' },
           position: { type: 'string', description: 'Job title' },
           context: { type: 'string', description: 'Short line on the company / project domain shown next to the company name ("" for none)' },
           location: { type: 'string', description: 'Work location' },
@@ -274,9 +274,7 @@ function jobBlock(job) {
 }
 
 // Added after the Settings prompt: only how the answer is returned. Everything about what to write
-// comes from the Settings prompt, which wins over anything here except the fixed company names.
-// Jobs whose company name never changes: the second job (work[1], rTurner Consulting, LLC).
-const LOCKED_COMPANY_INDEXES = [1];
+// comes from the Settings prompt, which wins over anything here.
 const JOB_FIELDS = ['position', 'context', 'location', 'startDate', 'endDate'];
 
 const TAILOR_OUTPUT_RULES = `
@@ -285,8 +283,8 @@ const TAILOR_OUTPUT_RULES = `
 Output format (the app fills the resume from this; it does not change the instructions above):
 - Return one JSON object in the given schema: label (headline), summary, skills (groups), work, keywords_matched.
 - No core-competency / highlight lines: the resume has no such section. Put that content into the skill groups instead (5-8 groups, 5-10 concrete terms each, no sentences, no term in two groups).
-- work: one entry per job in <base_profile> (same order and count, "index" = its 0-based position). Write every job fully (company name, position, context, location, dates, description, bullets) as the instructions above say.
-- Fixed: the SECOND job's company name (work[1].name in <base_profile>) stays exactly as given. The candidate's name, contact details and education also stay as in <base_profile>.
+- work: one entry per job in <base_profile> (same order and count, "index" = its 0-based position). Write every job fully (company name, position, context, location, dates, description, bullets) as the instructions above say; a field the instructions do not change keeps its <base_profile> value.
+- The candidate's name and contact details stay as in <base_profile>.
 - Everything else follows the instructions above; they are the most important part of this request.`;
 
 async function tailorResume({ cfg, prompt, base, job }) {
@@ -326,9 +324,8 @@ function mergeTailored(base, t) {
   for (const w of t.work || []) {
     const job = resume.work[w.index];
     if (!job) continue;
-    // every field of the job comes from the AI; the locked jobs keep their base company name
-    const keys = LOCKED_COMPANY_INDEXES.includes(w.index) ? JOB_FIELDS : ['name', ...JOB_FIELDS];
-    for (const k of keys) {
+    // every field of the job comes from the AI (an empty one keeps the base value)
+    for (const k of ['name', ...JOB_FIELDS]) {
       const v = String(w[k] ?? '').trim();
       if (v) job[k] = v;
     }
